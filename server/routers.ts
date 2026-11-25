@@ -1,28 +1,52 @@
 import { COOKIE_NAME } from "@shared/const";
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { getOrganizationAccess, listOrganizations, createOrganization, updateOrganization, listCustomers, saveCustomer, listProducts, saveProduct, listExpenses, createExpense, createSale, listSales, getSaleItems, getDashboard, listMembers } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
-import { publicProcedure, router } from "./_core/trpc";
+import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
+
+async function assertOrganization(userOpenId: string, organizationId: number) {
+  const access = await getOrganizationAccess(userOpenId, organizationId);
+  if (!access) throw new TRPCError({ code: "FORBIDDEN", message: "Vous n’avez pas accès à cet établissement." });
+  return access;
+}
+const orgInput = z.object({ organizationId: z.number().int().positive() });
+const paymentMethod = z.enum(["cash", "card", "transfer"]);
 
 export const appRouter = router({
-    // if you need to use socket.io, read and register route in server/_core/index.ts, all api should start with '/api/' so that the gateway can route correctly
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
-      return {
-        success: true,
-      } as const;
+      return { success: true } as const;
     }),
   }),
-
-  // TODO: add feature routers here, e.g.
-  // todo: router({
-  //   list: protectedProcedure.query(({ ctx }) =>
-  //     db.getUserTodos(ctx.user.id)
-  //   ),
-  // }),
+  workspace: router({
+    list: protectedProcedure.query(({ ctx }) => listOrganizations(ctx.user.openId)),
+    create: protectedProcedure.input(z.object({ name: z.string().trim().min(2).max(160), activity: z.string().trim().min(2).max(80) })).mutation(({ ctx, input }) => createOrganization(ctx.user.openId, input.name, input.activity)),
+    update: protectedProcedure.input(orgInput.extend({ name: z.string().trim().min(2).max(160).optional(), activity: z.string().trim().min(2).max(80).optional(), phone: z.string().max(40).optional(), address: z.string().max(1000).optional(), language: z.enum(["fr", "en", "ar"]).optional(), accentColor: z.string().regex(/^#[\da-fA-F]{6}$/).optional(), lowStockThreshold: z.number().int().min(0).max(10000).optional() })).mutation(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); const access = await assertOrganization(ctx.user.openId, input.organizationId); if (!["owner", "manager"].includes(access.role)) throw new TRPCError({ code: "FORBIDDEN", message: "Seuls les responsables peuvent modifier ces paramètres." }); const { organizationId, ...values } = input; return updateOrganization(organizationId, values); }),
+    members: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); return listMembers(input.organizationId); }),
+  }),
+  dashboard: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => { const { organization } = await assertOrganization(ctx.user.openId, input.organizationId); return getDashboard(input.organizationId, organization.lowStockThreshold); }),
+  customers: router({
+    list: protectedProcedure.input(orgInput.extend({ search: z.string().max(120).optional() })).query(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); return listCustomers(input.organizationId, input.search ?? ""); }),
+    save: protectedProcedure.input(orgInput.extend({ id: z.number().int().positive().optional(), name: z.string().trim().min(1).max(160), phone: z.string().max(40).optional(), email: z.string().email().max(320).or(z.literal("")).optional(), address: z.string().max(1000).optional(), note: z.string().max(2000).optional() })).mutation(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); const { organizationId, ...values } = input; return saveCustomer(organizationId, values); }),
+  }),
+  products: router({
+    list: protectedProcedure.input(orgInput.extend({ search: z.string().max(120).optional() })).query(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); return listProducts(input.organizationId, input.search ?? ""); }),
+    save: protectedProcedure.input(orgInput.extend({ id: z.number().int().positive().optional(), name: z.string().trim().min(1).max(180), sku: z.string().max(80).optional(), category: z.string().max(100).optional(), unit: z.string().min(1).max(24), price: z.string().regex(/^\d{1,11}(\.\d{1,2})?$/), cost: z.string().regex(/^\d{1,11}(\.\d{1,2})?$/), quantity: z.string().regex(/^\d{1,10}(\.\d{1,3})?$/), lowStockAt: z.string().regex(/^\d{1,10}(\.\d{1,3})?$/) })).mutation(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); const { organizationId, ...values } = input; return saveProduct(organizationId, ctx.user.openId, values); }),
+  }),
+  expenses: router({
+    list: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); return listExpenses(input.organizationId); }),
+    create: protectedProcedure.input(orgInput.extend({ title: z.string().trim().min(1).max(180), category: z.string().trim().min(1).max(100), amount: z.string().regex(/^\d{1,11}(\.\d{1,2})?$/), paymentMethod, note: z.string().max(2000).optional() })).mutation(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); const { organizationId, ...values } = input; return createExpense(organizationId, ctx.user.openId, values); }),
+  }),
+  sales: router({
+    list: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); return listSales(input.organizationId); }),
+    items: protectedProcedure.input(orgInput.extend({ saleId: z.number().int().positive() })).query(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); const rows = await listSales(input.organizationId); if (!rows.some(row => row.sale.id === input.saleId)) throw new TRPCError({ code: "NOT_FOUND" }); return getSaleItems(input.saleId); }),
+    create: protectedProcedure.input(orgInput.extend({ customerId: z.number().int().positive().optional(), paymentMethod: z.enum(["cash", "card", "transfer", "credit"]), items: z.array(z.object({ productId: z.number().int().positive(), quantity: z.string().regex(/^\d{1,10}(\.\d{1,3})?$/) })).min(1).max(100) })).mutation(async ({ ctx, input }) => { await assertOrganization(ctx.user.openId, input.organizationId); const { organizationId, ...values } = input; try { return await createSale(organizationId, ctx.user.openId, values); } catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la vente." }); } }),
+  }),
 });
-
 export type AppRouter = typeof appRouter;
