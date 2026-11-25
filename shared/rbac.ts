@@ -1,0 +1,67 @@
+export const organizationRoles = ["owner", "manager", "cashier", "viewer"] as const;
+export type OrganizationRole = (typeof organizationRoles)[number];
+
+export const permissionKeys = [
+  "dashboard:read",
+  "customers:read",
+  "customers:create",
+  "customers:update",
+  "products:read",
+  "products:readCost",
+  "products:create",
+  "products:update",
+  "sales:read",
+  "sales:create",
+  "expenses:read",
+  "expenses:create",
+  "team:read",
+  "settings:update",
+] as const;
+export type Permission = (typeof permissionKeys)[number];
+
+const ownerManager: readonly Permission[] = permissionKeys;
+const cashier: readonly Permission[] = [
+  "customers:read", "customers:create", "products:read", "sales:read", "sales:create",
+];
+const viewer: readonly Permission[] = ["customers:read", "products:read"];
+
+export const rolePermissions: Record<OrganizationRole, readonly Permission[]> = {
+  owner: ownerManager,
+  manager: ownerManager,
+  cashier,
+  viewer,
+};
+
+export function hasPermission(role: string, permission: Permission): boolean {
+  return organizationRoles.includes(role as OrganizationRole)
+    && rolePermissions[role as OrganizationRole].includes(permission);
+}
+
+export function canReadProductCost(role: string): boolean {
+  return hasPermission(role, "products:readCost");
+}
+
+export const roleLabels: Record<OrganizationRole, string> = {
+  owner: "Propriétaire",
+  manager: "Responsable",
+  cashier: "Caissier·ère",
+  viewer: "Consultation",
+};
+
+export const permissionMatrixRows: { label: string; permissions?: readonly Permission[]; limited?: boolean }[] = [
+  { label: "Tableau de bord financier", permissions: ["dashboard:read"] },
+  { label: "Clients · consulter", permissions: ["customers:read"] },
+  { label: "Clients · créer", permissions: ["customers:create"] },
+  { label: "Clients · modifier", permissions: ["customers:update"] },
+  { label: "Produits et stock · consulter", permissions: ["products:read"], limited: true },
+  { label: "Coût / prix d’achat", permissions: ["products:readCost"] },
+  { label: "Produits · créer", permissions: ["products:create"] },
+  { label: "Produits · modifier", permissions: ["products:update"] },
+  { label: "Ventes · consulter les tickets", permissions: ["sales:read"] },
+  { label: "Ventes · enregistrer", permissions: ["sales:create"] },
+  { label: "Dépenses · consulter", permissions: ["expenses:read"] },
+  { label: "Dépenses · créer", permissions: ["expenses:create"] },
+  { label: "Équipe · consulter les membres", permissions: ["team:read"] },
+  { label: "Paramètres de l’établissement", permissions: ["settings:update"] },
+  { label: "Inviter / changer un rôle / supprimer", limited: true },
+];
