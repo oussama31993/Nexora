@@ -1,7 +1,8 @@
 import { and, desc, eq, gte, like, lt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
+import { randomBytes } from "node:crypto";
 import {
-  customers, expenses, memberships, organizations, products, saleItems, sales, stockMovements,
+  customers, expenses, localCredentials, memberships, organizations, products, saleItems, sales, stockMovements,
   type InsertUser, users,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
@@ -37,6 +38,108 @@ export async function getUserByOpenId(openId: string) {
   if (!db) return undefined;
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
   return result[0];
+}
+
+export async function isLocalAuthAvailable() {
+  const db = await getDb();
+  if (!db) return false;
+  try {
+    await db.select({ userOpenId: localCredentials.userOpenId }).from(localCredentials).limit(1);
+    return true;
+  } catch {
+    // Fail closed until migration 0002 exists or if the credential table cannot be read.
+    return false;
+  }
+}
+
+export async function getLocalCredentialByEmail(emailNormalized: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const rows = await db.select({ credential: localCredentials, user: users })
+    .from(localCredentials).innerJoin(users, eq(localCredentials.userOpenId, users.openId))
+    .where(eq(localCredentials.emailNormalized, emailNormalized)).limit(1);
+  return rows[0];
+}
+
+export async function getLocalCredentialStatus(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const rows = await db.select({ mustChangePassword: localCredentials.mustChangePassword })
+    .from(localCredentials).where(eq(localCredentials.userOpenId, userOpenId)).limit(1);
+  return rows[0];
+}
+
+export async function recordLocalLoginFailure(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.transaction(async tx => {
+    const row = (await tx.select().from(localCredentials)
+      .where(eq(localCredentials.userOpenId, userOpenId)).limit(1).for("update"))[0];
+    if (!row || (row.lockedUntil && row.lockedUntil.getTime() > Date.now())) return;
+    const failedAttempts = row.failedAttempts + 1;
+    await tx.update(localCredentials).set({
+      failedAttempts,
+      lockedUntil: failedAttempts >= 8 ? new Date(Date.now() + 15 * 60_000) : null,
+    }).where(eq(localCredentials.userOpenId, userOpenId));
+  });
+}
+
+export async function recordLocalLoginSuccess(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.transaction(async tx => {
+    await tx.update(localCredentials).set({ failedAttempts: 0, lockedUntil: null })
+      .where(eq(localCredentials.userOpenId, userOpenId));
+    await tx.update(users).set({ lastSignedIn: new Date() }).where(eq(users.openId, userOpenId));
+  });
+  return getUserByOpenId(userOpenId);
+}
+
+export async function updateInitialLocalPassword(userOpenId: string, passwordHash: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const result = await db.update(localCredentials).set({
+    passwordHash,
+    mustChangePassword: false,
+    failedAttempts: 0,
+    lockedUntil: null,
+  }).where(eq(localCredentials.userOpenId, userOpenId));
+  return Number(result[0].affectedRows) === 1;
+}
+
+export async function createLocalAccountForOrganization(
+  actorOpenId: string,
+  organizationId: number,
+  input: { name: string; email: string; emailNormalized: string; passwordHash: string; role: "manager" | "cashier" | "viewer" },
+): Promise<"created" | "forbidden" | "organization_not_found" | "email_exists"> {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const organization = await tx.select({ id: organizations.id }).from(organizations)
+      .where(eq(organizations.id, organizationId)).for("update");
+    if (!organization.length) return "organization_not_found";
+    const owner = await tx.select({ id: memberships.id }).from(memberships)
+      .where(and(eq(memberships.organizationId, organizationId), eq(memberships.userOpenId, actorOpenId), eq(memberships.role, "owner"))).limit(1).for("update");
+    if (!owner.length) return "forbidden";
+
+    const existingUser = await tx.select({ id: users.id }).from(users)
+      .where(sql`lower(${users.email}) = ${input.emailNormalized}`).limit(1);
+    const existingLocal = await tx.select({ userOpenId: localCredentials.userOpenId }).from(localCredentials)
+      .where(eq(localCredentials.emailNormalized, input.emailNormalized)).limit(1);
+    if (existingUser.length || existingLocal.length) return "email_exists";
+
+    const openId = `local_${randomBytes(32).toString("base64url")}`;
+    await tx.insert(users).values({ openId, name: input.name, email: input.email, loginMethod: "local", role: "user" });
+    await tx.insert(localCredentials).values({
+      userOpenId: openId,
+      emailNormalized: input.emailNormalized,
+      passwordHash: input.passwordHash,
+      failedAttempts: 0,
+      mustChangePassword: true,
+    });
+    await tx.insert(memberships).values({ organizationId, userOpenId: openId, role: input.role });
+    return "created";
+  });
 }
 
 export async function listOrganizations(userOpenId: string) {
@@ -181,4 +284,32 @@ export async function listMembers(organizationId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
   return db.select({ role: memberships.role, createdAt: memberships.createdAt, name: users.name, email: users.email })
     .from(memberships).leftJoin(users, eq(memberships.userOpenId, users.openId)).where(eq(memberships.organizationId, organizationId));
+}
+
+
+export async function addExistingUserToOrganization(
+  organizationId: number,
+  email: string,
+  role: "manager" | "cashier" | "viewer",
+): Promise<{ status: "added" | "not_found" | "ambiguous" | "already_member" }> {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const normalizedEmail = email.trim().toLowerCase();
+
+  return db.transaction(async tx => {
+    // Serialize concurrent membership additions for this organization without a schema migration.
+    await tx.select({ id: organizations.id }).from(organizations)
+      .where(eq(organizations.id, organizationId)).for("update");
+    const matches = await tx.select({ openId: users.openId }).from(users)
+      .where(sql`lower(${users.email}) = ${normalizedEmail}`).limit(2);
+    if (matches.length === 0) return { status: "not_found" };
+    if (matches.length > 1) return { status: "ambiguous" };
+
+    const existing = await tx.select({ id: memberships.id }).from(memberships)
+      .where(and(eq(memberships.organizationId, organizationId), eq(memberships.userOpenId, matches[0].openId))).limit(1);
+    if (existing.length > 0) return { status: "already_member" };
+
+    await tx.insert(memberships).values({ organizationId, userOpenId: matches[0].openId, role });
+    return { status: "added" };
+  });
 }

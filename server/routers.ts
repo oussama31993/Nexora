@@ -5,9 +5,13 @@ import { z } from "zod";
 import {
   getOrganizationAccess, listOrganizations, createOrganization, updateOrganization,
   listCustomers, saveCustomer, listProducts, saveProduct, listExpenses, createExpense,
-  createSale, listSales, getSaleItems, getDashboard, listMembers,
+  createSale, listSales, getSaleItems, getDashboard, listMembers, addExistingUserToOrganization,
+  getLocalCredentialByEmail, recordLocalLoginFailure, recordLocalLoginSuccess,
+  updateInitialLocalPassword, createLocalAccountForOrganization, isLocalAuthAvailable,
 } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { sdk } from "./_core/sdk";
+import { burnPasswordCheck, hashPassword, verifyPassword } from "./_core/passwords";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 
@@ -22,11 +26,45 @@ async function assertPermission(userOpenId: string, organizationId: number, perm
 
 const orgInput = z.object({ organizationId: z.number().int().positive() });
 const paymentMethod = z.enum(["cash", "card", "transfer"]);
+const localEmail = z.string().trim().email().max(320);
+const localSessionMs = 12 * 60 * 60 * 1000;
 
 export const appRouter = router({
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
+    localAvailability: publicProcedure.query(() => isLocalAuthAvailable()),
+    localLogin: publicProcedure.input(z.object({ email: localEmail, password: z.string().min(1).max(128) }))
+      .mutation(async ({ ctx, input }) => {
+        if (!(await isLocalAuthAvailable())) throw new TRPCError({ code: "UNAUTHORIZED", message: "E-mail ou mot de passe incorrect." });
+        const emailNormalized = input.email.toLowerCase();
+        const found = await getLocalCredentialByEmail(emailNormalized);
+        if (!found) {
+          await burnPasswordCheck(input.password);
+          throw new TRPCError({ code: "UNAUTHORIZED", message: "E-mail ou mot de passe incorrect." });
+        }
+        const locked = Boolean(found.credential.lockedUntil && found.credential.lockedUntil.getTime() > Date.now());
+        const valid = await verifyPassword(input.password, found.credential.passwordHash);
+        if (locked || !valid) {
+          if (!locked) await recordLocalLoginFailure(found.user.openId);
+          throw new TRPCError({ code: "UNAUTHORIZED", message: "E-mail ou mot de passe incorrect." });
+        }
+        const user = await recordLocalLoginSuccess(found.user.openId);
+        if (!user) throw new TRPCError({ code: "UNAUTHORIZED", message: "E-mail ou mot de passe incorrect." });
+        const token = await sdk.createSessionToken(user.openId, { name: user.name ?? "", expiresInMs: localSessionMs });
+        ctx.res.cookie(COOKIE_NAME, token, { ...getSessionCookieOptions(ctx.req), maxAge: localSessionMs });
+        return { success: true } as const;
+      }),
+    changeInitialPassword: publicProcedure.input(z.object({ password: z.string().min(12).max(128) }))
+      .mutation(async ({ ctx, input }) => {
+        if (!(await isLocalAuthAvailable())) throw new TRPCError({ code: "FORBIDDEN", message: "La connexion locale n’est pas activée." });
+        if (!ctx.user || !ctx.user.mustChangePassword) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Aucun changement initial de mot de passe n’est requis." });
+        }
+        const updated = await updateInitialLocalPassword(ctx.user.openId, await hashPassword(input.password));
+        if (!updated) throw new TRPCError({ code: "FORBIDDEN", message: "Compte local introuvable." });
+        return { success: true } as const;
+      }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
@@ -50,6 +88,46 @@ export const appRouter = router({
     members: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
       await assertPermission(ctx.user.openId, input.organizationId, "team:read");
       return listMembers(input.organizationId);
+    }),
+    addMember: protectedProcedure.input(orgInput.extend({
+      email: localEmail,
+      role: z.enum(["manager", "cashier", "viewer"]),
+    })).mutation(async ({ ctx, input }) => {
+      await assertPermission(ctx.user.openId, input.organizationId, "team:add");
+      const result = await addExistingUserToOrganization(input.organizationId, input.email, input.role);
+      if (result.status === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Aucun compte NEXORA inscrit ne correspond à cette adresse." });
+      if (result.status === "ambiguous") throw new TRPCError({ code: "CONFLICT", message: "Plusieurs comptes correspondent à cette adresse; contactez le support." });
+      if (result.status === "already_member") throw new TRPCError({ code: "CONFLICT", message: "Cette personne est déjà membre de l’établissement." });
+      return { success: true } as const;
+    }),
+    createLocalMember: protectedProcedure.input(orgInput.extend({
+      name: z.string().trim().min(2).max(160),
+      email: localEmail,
+      password: z.string().min(12).max(128),
+      role: z.enum(["manager", "cashier", "viewer"]),
+    })).mutation(async ({ ctx, input }) => {
+      await assertPermission(ctx.user.openId, input.organizationId, "team:add");
+      if (!(await isLocalAuthAvailable())) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Appliquez la migration locale avant de créer des comptes." });
+      const email = input.email.trim();
+      let result: "created" | "forbidden" | "organization_not_found" | "email_exists";
+      try {
+        result = await createLocalAccountForOrganization(ctx.user.openId, input.organizationId, {
+          name: input.name,
+          email,
+          emailNormalized: email.toLowerCase(),
+          passwordHash: await hashPassword(input.password),
+          role: input.role,
+        });
+      } catch (error) {
+        if (typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "ER_DUP_ENTRY") {
+          throw new TRPCError({ code: "CONFLICT", message: "Cette adresse e-mail est déjà utilisée." });
+        }
+        throw error;
+      }
+      if (result === "forbidden") throw new TRPCError({ code: "FORBIDDEN", message: "Seul le propriétaire peut créer un compte membre." });
+      if (result === "organization_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Établissement introuvable." });
+      if (result === "email_exists") throw new TRPCError({ code: "CONFLICT", message: "Un compte NEXORA utilise déjà cette adresse e-mail." });
+      return { success: true } as const;
     }),
   }),
   dashboard: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {

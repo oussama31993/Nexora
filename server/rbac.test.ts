@@ -14,11 +14,22 @@ const dbMocks = vi.hoisted(() => ({
   listMembers: vi.fn(),
   updateOrganization: vi.fn(),
   createOrganization: vi.fn(),
-  listOrganizations: vi.fn(),
   createSale: vi.fn(),
+  addExistingUserToOrganization: vi.fn(),
+  getLocalCredentialByEmail: vi.fn(),
+  recordLocalLoginFailure: vi.fn(),
+  recordLocalLoginSuccess: vi.fn(),
+  updateInitialLocalPassword: vi.fn(),
+  createLocalAccountForOrganization: vi.fn(),
+  isLocalAuthAvailable: vi.fn(),
 }));
 
 vi.mock("./db", () => dbMocks);
+vi.mock("./_core/passwords", () => ({
+  burnPasswordCheck: vi.fn(),
+  hashPassword: vi.fn().mockResolvedValue("scrypt$test-hash"),
+  verifyPassword: vi.fn(),
+}));
 
 import { appRouter } from "./routers";
 
@@ -35,7 +46,7 @@ const input = { organizationId: 7 };
 const customer = { ...input, name: "Client" };
 const product = { ...input, name: "Article", unit: "unité", price: "10", cost: "4", quantity: "2", lowStockAt: "1" };
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); dbMocks.isLocalAuthAvailable.mockResolvedValue(true); });
 
 describe("NEXORA RBAC server enforcement", () => {
   it("allows a cashier to create a customer but rejects customer edits", async () => {
@@ -94,5 +105,49 @@ describe("NEXORA RBAC server enforcement", () => {
 
   it("fails closed for unknown roles", async () => {
     await expect(caller("unrecognized-role").products.list(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("allows only the owner to attach an existing NEXORA account and reports membership conflicts", async () => {
+    const payload = { ...input, email: "personne@example.com", role: "manager" as const };
+    dbMocks.addExistingUserToOrganization.mockResolvedValue({ status: "added" });
+    await expect(caller("owner").workspace.addMember(payload)).resolves.toEqual({ success: true });
+    expect(dbMocks.addExistingUserToOrganization).toHaveBeenCalledWith(7, "personne@example.com", "manager");
+
+    dbMocks.addExistingUserToOrganization.mockResolvedValue({ status: "not_found" });
+    await expect(caller("owner").workspace.addMember(payload)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    dbMocks.addExistingUserToOrganization.mockResolvedValue({ status: "already_member" });
+    await expect(caller("owner").workspace.addMember(payload)).rejects.toMatchObject({ code: "CONFLICT" });
+    dbMocks.addExistingUserToOrganization.mockResolvedValue({ status: "ambiguous" });
+    await expect(caller("owner").workspace.addMember(payload)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(caller("manager").workspace.addMember(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner", false).workspace.addMember(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner").workspace.addMember({ ...payload, role: "owner" as never })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("allows only the owner to create a local member and never accepts the owner role", async () => {
+    dbMocks.createLocalAccountForOrganization.mockResolvedValue("created");
+    const payload = { ...input, name: "Nouvel intervenant", email: "membre@example.com", password: "motdepasseinitial-long", role: "cashier" as const };
+    await expect(caller("owner").workspace.createLocalMember(payload)).resolves.toEqual({ success: true });
+    expect(dbMocks.createLocalAccountForOrganization).toHaveBeenCalledWith("member-1", 7, expect.objectContaining({
+      emailNormalized: "membre@example.com", role: "cashier", passwordHash: "scrypt$test-hash",
+    }));
+    await expect(caller("manager").workspace.createLocalMember(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner").workspace.createLocalMember({ ...payload, role: "owner" as never })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(dbMocks.createLocalAccountForOrganization).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks local account creation until the credential migration is available", async () => {
+    dbMocks.isLocalAuthAvailable.mockResolvedValue(false);
+    const payload = { ...input, name: "Nouvel intervenant", email: "membre@example.com", password: "motdepasseinitial-long", role: "viewer" as const };
+    await expect(caller("owner").workspace.createLocalMember(payload)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(dbMocks.createLocalAccountForOrganization).not.toHaveBeenCalled();
+  });
+
+  it("refuses an existing email and cross-organization member creation", async () => {
+    dbMocks.createLocalAccountForOrganization.mockResolvedValue("email_exists");
+    const payload = { ...input, name: "Nouvel intervenant", email: "membre@example.com", password: "motdepasseinitial-long", role: "viewer" as const };
+    await expect(caller("owner").workspace.createLocalMember(payload)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(caller("owner", false).workspace.createLocalMember(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(dbMocks.createLocalAccountForOrganization).toHaveBeenCalledTimes(1);
   });
 });

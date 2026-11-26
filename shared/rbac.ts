@@ -15,18 +15,20 @@ export const permissionKeys = [
   "expenses:read",
   "expenses:create",
   "team:read",
+  "team:add",
   "settings:update",
 ] as const;
 export type Permission = (typeof permissionKeys)[number];
 
-const ownerManager: readonly Permission[] = permissionKeys;
+const ownerManager: readonly Permission[] = permissionKeys.filter(permission => permission !== "team:add");
+const owner: readonly Permission[] = [...ownerManager, "team:add"];
 const cashier: readonly Permission[] = [
   "customers:read", "customers:create", "products:read", "sales:read", "sales:create",
 ];
 const viewer: readonly Permission[] = ["customers:read", "products:read"];
 
 export const rolePermissions: Record<OrganizationRole, readonly Permission[]> = {
-  owner: ownerManager,
+  owner,
   manager: ownerManager,
   cashier,
   viewer,
@@ -62,6 +64,7 @@ export const permissionMatrixRows: { label: string; permissions?: readonly Permi
   { label: "Dépenses · consulter", permissions: ["expenses:read"] },
   { label: "Dépenses · créer", permissions: ["expenses:create"] },
   { label: "Équipe · consulter les membres", permissions: ["team:read"] },
+  { label: "Équipe · ajouter un membre", permissions: ["team:add"] },
   { label: "Paramètres de l’établissement", permissions: ["settings:update"] },
-  { label: "Inviter / changer un rôle / supprimer", limited: true },
+  { label: "Inviter par e-mail / retirer / changer un rôle", limited: true },
 ];

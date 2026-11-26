@@ -323,7 +323,10 @@ class SDKServer {
       lastSignedIn: signedInAt,
     });
 
-    return user;
+    const localCredential = user.loginMethod === "local"
+      ? await db.getLocalCredentialStatus(user.openId)
+      : undefined;
+    return { ...user, mustChangePassword: localCredential?.mustChangePassword ?? false };
   }
 }
 
@@ -333,6 +336,7 @@ const CRON_OPEN_ID_PREFIX = "cron_";
 export type AuthenticatedUser = User & {
   taskUid?: string;
   isCron?: boolean;
+  mustChangePassword?: boolean;
 };
 
 function buildCronUser(

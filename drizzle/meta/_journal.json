@@ -15,6 +15,13 @@
       "when": 1795611401570,
       "tag": "0001_cheerful_guardsmen",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1795674955679,
+      "tag": "0002_local_credentials",
+      "breakpoints": true
     }
   ]
 }
