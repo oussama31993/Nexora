@@ -1,0 +1,315 @@
+import { and, desc, eq, gte, like, lt, or, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/mysql2";
+import { randomBytes } from "node:crypto";
+import {
+  customers, expenses, localCredentials, memberships, organizations, products, saleItems, sales, stockMovements,
+  type InsertUser, users,
+} from "../drizzle/schema";
+import { ENV } from "./_core/env";
+
+let _db: ReturnType<typeof drizzle> | null = null;
+export async function getDb() {
+  if (!_db && process.env.DATABASE_URL) {
+    try { _db = drizzle(process.env.DATABASE_URL); }
+    catch (error) { console.warn("[Database] Failed to connect:", error); _db = null; }
+  }
+  return _db;
+}
+
+export async function upsertUser(user: InsertUser): Promise<void> {
+  if (!user.openId) throw new Error("User openId is required for upsert");
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const values: InsertUser = { openId: user.openId };
+  const updateSet: Record<string, unknown> = {};
+  for (const field of ["name", "email", "loginMethod"] as const) {
+    if (user[field] !== undefined) { values[field] = user[field] ?? null; updateSet[field] = user[field] ?? null; }
+  }
+  if (user.lastSignedIn !== undefined) { values.lastSignedIn = user.lastSignedIn; updateSet.lastSignedIn = user.lastSignedIn; }
+  if (user.role !== undefined) { values.role = user.role; updateSet.role = user.role; }
+  else if (user.openId === ENV.ownerOpenId) { values.role = "admin"; updateSet.role = "admin"; }
+  if (!values.lastSignedIn) values.lastSignedIn = new Date();
+  if (Object.keys(updateSet).length === 0) updateSet.lastSignedIn = new Date();
+  await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
+}
+
+export async function getUserByOpenId(openId: string) {
+  const db = await getDb();
+  if (!db) return undefined;
+  const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
+  return result[0];
+}
+
+export async function isLocalAuthAvailable() {
+  const db = await getDb();
+  if (!db) return false;
+  try {
+    await db.select({ userOpenId: localCredentials.userOpenId }).from(localCredentials).limit(1);
+    return true;
+  } catch {
+    // Fail closed until migration 0002 exists or if the credential table cannot be read.
+    return false;
+  }
+}
+
+export async function getLocalCredentialByEmail(emailNormalized: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const rows = await db.select({ credential: localCredentials, user: users })
+    .from(localCredentials).innerJoin(users, eq(localCredentials.userOpenId, users.openId))
+    .where(eq(localCredentials.emailNormalized, emailNormalized)).limit(1);
+  return rows[0];
+}
+
+export async function getLocalCredentialStatus(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const rows = await db.select({ mustChangePassword: localCredentials.mustChangePassword })
+    .from(localCredentials).where(eq(localCredentials.userOpenId, userOpenId)).limit(1);
+  return rows[0];
+}
+
+export async function recordLocalLoginFailure(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.transaction(async tx => {
+    const row = (await tx.select().from(localCredentials)
+      .where(eq(localCredentials.userOpenId, userOpenId)).limit(1).for("update"))[0];
+    if (!row || (row.lockedUntil && row.lockedUntil.getTime() > Date.now())) return;
+    const failedAttempts = row.failedAttempts + 1;
+    await tx.update(localCredentials).set({
+      failedAttempts,
+      lockedUntil: failedAttempts >= 8 ? new Date(Date.now() + 15 * 60_000) : null,
+    }).where(eq(localCredentials.userOpenId, userOpenId));
+  });
+}
+
+export async function recordLocalLoginSuccess(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.transaction(async tx => {
+    await tx.update(localCredentials).set({ failedAttempts: 0, lockedUntil: null })
+      .where(eq(localCredentials.userOpenId, userOpenId));
+    await tx.update(users).set({ lastSignedIn: new Date() }).where(eq(users.openId, userOpenId));
+  });
+  return getUserByOpenId(userOpenId);
+}
+
+export async function updateInitialLocalPassword(userOpenId: string, passwordHash: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const result = await db.update(localCredentials).set({
+    passwordHash,
+    mustChangePassword: false,
+    failedAttempts: 0,
+    lockedUntil: null,
+  }).where(eq(localCredentials.userOpenId, userOpenId));
+  return Number(result[0].affectedRows) === 1;
+}
+
+export async function createLocalAccountForOrganization(
+  actorOpenId: string,
+  organizationId: number,
+  input: { name: string; email: string; emailNormalized: string; passwordHash: string; role: "manager" | "cashier" | "viewer" },
+): Promise<"created" | "forbidden" | "organization_not_found" | "email_exists"> {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const organization = await tx.select({ id: organizations.id }).from(organizations)
+      .where(eq(organizations.id, organizationId)).for("update");
+    if (!organization.length) return "organization_not_found";
+    const owner = await tx.select({ id: memberships.id }).from(memberships)
+      .where(and(eq(memberships.organizationId, organizationId), eq(memberships.userOpenId, actorOpenId), eq(memberships.role, "owner"))).limit(1).for("update");
+    if (!owner.length) return "forbidden";
+
+    const existingUser = await tx.select({ id: users.id }).from(users)
+      .where(sql`lower(${users.email}) = ${input.emailNormalized}`).limit(1);
+    const existingLocal = await tx.select({ userOpenId: localCredentials.userOpenId }).from(localCredentials)
+      .where(eq(localCredentials.emailNormalized, input.emailNormalized)).limit(1);
+    if (existingUser.length || existingLocal.length) return "email_exists";
+
+    const openId = `local_${randomBytes(32).toString("base64url")}`;
+    await tx.insert(users).values({ openId, name: input.name, email: input.email, loginMethod: "local", role: "user" });
+    await tx.insert(localCredentials).values({
+      userOpenId: openId,
+      emailNormalized: input.emailNormalized,
+      passwordHash: input.passwordHash,
+      failedAttempts: 0,
+      mustChangePassword: true,
+    });
+    await tx.insert(memberships).values({ organizationId, userOpenId: openId, role: input.role });
+    return "created";
+  });
+}
+
+export async function listOrganizations(userOpenId: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.select({ organization: organizations, role: memberships.role })
+    .from(memberships).innerJoin(organizations, eq(memberships.organizationId, organizations.id))
+    .where(eq(memberships.userOpenId, userOpenId)).orderBy(desc(organizations.createdAt));
+}
+
+export async function createOrganization(userOpenId: string, name: string, activity: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const inserted = await tx.insert(organizations).values({ name, activity });
+    const organizationId = Number(inserted[0].insertId);
+    await tx.insert(memberships).values({ organizationId, userOpenId, role: "owner" });
+    return (await tx.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1))[0];
+  });
+}
+
+export async function getOrganizationAccess(userOpenId: string, organizationId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const rows = await db.select({ organization: organizations, role: memberships.role })
+    .from(memberships).innerJoin(organizations, eq(memberships.organizationId, organizations.id))
+    .where(and(eq(memberships.userOpenId, userOpenId), eq(organizations.id, organizationId))).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function updateOrganization(organizationId: number, values: Partial<Pick<typeof organizations.$inferInsert, "name" | "activity" | "phone" | "address" | "language" | "accentColor" | "lowStockThreshold">>) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.update(organizations).set(values).where(eq(organizations.id, organizationId));
+  return (await db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1))[0];
+}
+
+export async function listCustomers(organizationId: number, search = "") {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.select().from(customers).where(and(eq(customers.organizationId, organizationId), search ? or(like(customers.name, `%${search}%`), like(customers.phone, `%${search}%`), like(customers.email, `%${search}%`)) : undefined)).orderBy(desc(customers.createdAt)).limit(200);
+}
+export async function saveCustomer(organizationId: number, input: { id?: number; name: string; phone?: string; email?: string; address?: string; note?: string }) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  const values = { name: input.name, phone: input.phone || null, email: input.email || null, address: input.address || null, note: input.note || null };
+  if (input.id) {
+    await db.update(customers).set(values).where(and(eq(customers.id, input.id), eq(customers.organizationId, organizationId)));
+    return (await db.select().from(customers).where(and(eq(customers.id, input.id), eq(customers.organizationId, organizationId))).limit(1))[0];
+  }
+  const inserted = await db.insert(customers).values({ ...values, organizationId });
+  return (await db.select().from(customers).where(eq(customers.id, Number(inserted[0].insertId))).limit(1))[0];
+}
+
+export async function listProducts(organizationId: number, search = "") {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.select().from(products).where(and(eq(products.organizationId, organizationId), eq(products.active, true), search ? or(like(products.name, `%${search}%`), like(products.sku, `%${search}%`), like(products.category, `%${search}%`)) : undefined)).orderBy(desc(products.createdAt)).limit(300);
+}
+export async function saveProduct(organizationId: number, userOpenId: string, input: { id?: number; name: string; sku?: string; category?: string; unit: string; price: string; cost: string; quantity: string; lowStockAt: string }) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  const values = { name: input.name, sku: input.sku || null, category: input.category || null, unit: input.unit, price: input.price, cost: input.cost, lowStockAt: input.lowStockAt };
+  if (input.id) {
+    const current = (await db.select().from(products).where(and(eq(products.id, input.id), eq(products.organizationId, organizationId))).limit(1))[0];
+    if (!current) return undefined;
+    const nextQuantity = Number(input.quantity);
+    const delta = nextQuantity - Number(current.quantity);
+    await db.transaction(async tx => {
+      await tx.update(products).set({ ...values, quantity: input.quantity }).where(and(eq(products.id, input.id!), eq(products.organizationId, organizationId)));
+      if (Math.abs(delta) > 0.00001) await tx.insert(stockMovements).values({ organizationId, productId: input.id!, quantityDelta: delta.toFixed(3), reason: "Ajustement depuis la fiche produit", createdBy: userOpenId });
+    });
+    return (await db.select().from(products).where(eq(products.id, input.id)).limit(1))[0];
+  }
+  const inserted = await db.insert(products).values({ ...values, organizationId, quantity: input.quantity });
+  const id = Number(inserted[0].insertId);
+  if (Number(input.quantity) !== 0) await db.insert(stockMovements).values({ organizationId, productId: id, quantityDelta: input.quantity, reason: "Stock initial", createdBy: userOpenId });
+  return (await db.select().from(products).where(eq(products.id, id)).limit(1))[0];
+}
+
+export async function listExpenses(organizationId: number) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.select().from(expenses).where(eq(expenses.organizationId, organizationId)).orderBy(desc(expenses.createdAt)).limit(200);
+}
+export async function createExpense(organizationId: number, userOpenId: string, input: { title: string; category: string; amount: string; paymentMethod: "cash" | "card" | "transfer"; note?: string }) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  const inserted = await db.insert(expenses).values({ ...input, note: input.note || null, organizationId, createdBy: userOpenId });
+  return (await db.select().from(expenses).where(eq(expenses.id, Number(inserted[0].insertId))).limit(1))[0];
+}
+
+export async function createSale(organizationId: number, userOpenId: string, input: { customerId?: number; paymentMethod: "cash" | "card" | "transfer" | "credit"; items: { productId: number; quantity: string }[] }) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const requested = new Map<number, number>();
+    for (const item of input.items) {
+      const quantity = Number(item.quantity);
+      if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("Quantité invalide");
+      requested.set(item.productId, (requested.get(item.productId) ?? 0) + quantity);
+    }
+    const selected = [] as { product: typeof products.$inferSelect; quantity: number }[];
+    for (const [productId, quantity] of requested) {
+      const product = (await tx.select().from(products).where(and(eq(products.id, productId), eq(products.organizationId, organizationId), eq(products.active, true))).limit(1))[0];
+      if (!product) throw new Error("Produit introuvable dans cet établissement");
+      if (Number(product.quantity) < quantity) throw new Error(`Stock insuffisant pour ${product.name}`);
+      selected.push({ product, quantity });
+    }
+    if (input.customerId) {
+      const customer = await tx.select({ id: customers.id }).from(customers).where(and(eq(customers.id, input.customerId), eq(customers.organizationId, organizationId))).limit(1);
+      if (!customer.length) throw new Error("Client introuvable dans cet établissement");
+    }
+    const total = selected.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
+    const invoiceNumber = `NX-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    const inserted = await tx.insert(sales).values({ organizationId, customerId: input.customerId ?? null, invoiceNumber, total: total.toFixed(2), paymentMethod: input.paymentMethod, status: input.paymentMethod === "credit" ? "pending" : "paid", createdBy: userOpenId });
+    const saleId = Number(inserted[0].insertId);
+    for (const item of selected) {
+      const lineTotal = Number(item.product.price) * item.quantity;
+      await tx.insert(saleItems).values({ saleId, productId: item.product.id, productName: item.product.name, quantity: item.quantity.toFixed(3), unitPrice: item.product.price, lineTotal: lineTotal.toFixed(2) });
+      const stockUpdate = await tx.update(products).set({ quantity: sql`${products.quantity} - ${item.quantity}` }).where(and(eq(products.id, item.product.id), eq(products.organizationId, organizationId), gte(products.quantity, item.quantity.toFixed(3))));
+      if (Number(stockUpdate[0].affectedRows) !== 1) throw new Error(`Stock insuffisant pour ${item.product.name}`);
+      await tx.insert(stockMovements).values({ organizationId, productId: item.product.id, quantityDelta: (-item.quantity).toFixed(3), reason: `Vente ${invoiceNumber}`, createdBy: userOpenId });
+    }
+    return (await tx.select().from(sales).where(eq(sales.id, saleId)).limit(1))[0];
+  });
+}
+export async function listSales(organizationId: number) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.select({ sale: sales, customerName: customers.name }).from(sales).leftJoin(customers, eq(sales.customerId, customers.id)).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.createdAt)).limit(200);
+}
+export async function getSaleItems(saleId: number) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.select().from(saleItems).where(eq(saleItems.saleId, saleId));
+}
+export async function getDashboard(organizationId: number, threshold: number) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  const now = new Date(); const start = new Date(now.getFullYear(), now.getMonth(), 1);
+  const [salesMonth, expensesMonth, customerCount, lowStock, recentSales] = await Promise.all([
+    db.select({ total: sql<string>`coalesce(sum(${sales.total}), 0)`, count: sql<number>`count(*)` }).from(sales).where(and(eq(sales.organizationId, organizationId), gte(sales.createdAt, start), eq(sales.status, "paid"))),
+    db.select({ total: sql<string>`coalesce(sum(${expenses.amount}), 0)` }).from(expenses).where(and(eq(expenses.organizationId, organizationId), gte(expenses.createdAt, start))),
+    db.select({ count: sql<number>`count(*)` }).from(customers).where(eq(customers.organizationId, organizationId)),
+    db.select().from(products).where(and(eq(products.organizationId, organizationId), eq(products.active, true), lt(products.quantity, sql`${products.lowStockAt}`))).orderBy(products.quantity).limit(8),
+    listSales(organizationId),
+  ]);
+  return { sales: salesMonth[0], expenses: expensesMonth[0], customers: customerCount[0]?.count ?? 0, lowStock, recentSales: recentSales.slice(0, 6) };
+}
+export async function listMembers(organizationId: number) {
+  const db = await getDb(); if (!db) throw new Error("Database is not available");
+  return db.select({ role: memberships.role, createdAt: memberships.createdAt, name: users.name, email: users.email })
+    .from(memberships).leftJoin(users, eq(memberships.userOpenId, users.openId)).where(eq(memberships.organizationId, organizationId));
+}
+
+
+export async function addExistingUserToOrganization(
+  organizationId: number,
+  email: string,
+  role: "manager" | "cashier" | "viewer",
+): Promise<{ status: "added" | "not_found" | "ambiguous" | "already_member" }> {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const normalizedEmail = email.trim().toLowerCase();
+
+  return db.transaction(async tx => {
+    // Serialize concurrent membership additions for this organization without a schema migration.
+    await tx.select({ id: organizations.id }).from(organizations)
+      .where(eq(organizations.id, organizationId)).for("update");
+    const matches = await tx.select({ openId: users.openId }).from(users)
+      .where(sql`lower(${users.email}) = ${normalizedEmail}`).limit(2);
+    if (matches.length === 0) return { status: "not_found" };
+    if (matches.length > 1) return { status: "ambiguous" };
+
+    const existing = await tx.select({ id: memberships.id }).from(memberships)
+      .where(and(eq(memberships.organizationId, organizationId), eq(memberships.userOpenId, matches[0].openId))).limit(1);
+    if (existing.length > 0) return { status: "already_member" };
+
+    await tx.insert(memberships).values({ organizationId, userOpenId: matches[0].openId, role });
+    return { status: "added" };
+  });
+}
