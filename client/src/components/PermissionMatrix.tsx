@@ -30,6 +30,6 @@ export function PermissionMatrix() {
         </tr>)}</tbody>
       </table>
     </div>
-    <div className="nx-callout nx-permission-note"><LockKeyhole size={17}/><p>Invitations, changement de rôle et suppressions ne sont pas disponibles. Les modules métier en préparation n’exposent aucun droit de données. L’interface ne remplace pas les contrôles serveur et les permissions personnalisées ne sont pas encore prises en charge.</p></div>
+    <div className="nx-callout nx-permission-note"><LockKeyhole size={17}/><p>Invitations, changement de rôle et suppressions ne sont pas disponibles. Le dossier laboratoire est réservé aux rôles autorisés; les caissiers ne voient pas les résultats. L’interface ne remplace pas les contrôles serveur et les permissions personnalisées ne sont pas encore prises en charge.</p></div>
   </section>;
 }

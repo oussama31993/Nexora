@@ -24,7 +24,13 @@ const dbMocks = vi.hoisted(() => ({
   isLocalAuthAvailable: vi.fn(),
 }));
 
+const labMocks = vi.hoisted(() => ({
+  listLabWorkspace: vi.fn(), createLabPatient: vi.fn(), createLabTest: vi.fn(), createLabRequest: vi.fn(),
+  updateLabSample: vi.fn(), saveLabResult: vi.fn(), validateLabResult: vi.fn(), createLabPayment: vi.fn(),
+}));
+
 vi.mock("./db", () => dbMocks);
+vi.mock("./lab-db", () => labMocks);
 vi.mock("./_core/passwords", () => ({
   burnPasswordCheck: vi.fn(),
   hashPassword: vi.fn().mockResolvedValue("scrypt$test-hash"),
@@ -33,9 +39,9 @@ vi.mock("./_core/passwords", () => ({
 
 import { appRouter } from "./routers";
 
-const org = { id: 7, lowStockThreshold: 5 };
-function caller(role: string, accessible = true) {
-  dbMocks.getOrganizationAccess.mockResolvedValue(accessible ? { organization: org, role } : null);
+const org = { id: 7, lowStockThreshold: 5, activity: "medical-lab" };
+function caller(role: string, accessible = true, organization = org) {
+  dbMocks.getOrganizationAccess.mockResolvedValue(accessible ? { organization, role } : null);
   return appRouter.createCaller({
     user: { openId: "member-1", role: "user" } as never,
     req: {} as never,
@@ -149,5 +155,36 @@ describe("NEXORA RBAC server enforcement", () => {
     await expect(caller("owner").workspace.createLocalMember(payload)).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(caller("owner", false).workspace.createLocalMember(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(dbMocks.createLocalAccountForOrganization).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows cashier reception but requests a workspace without result access", async () => {
+    labMocks.createLabPatient.mockResolvedValue({ id: 1, patientNumber: "PAT-0000001" });
+    labMocks.listLabWorkspace.mockResolvedValue({ patients: [], tests: [], requests: [], samples: [], items: [], payments: [] });
+    await expect(caller("cashier").lab.workspace(input)).resolves.toEqual({ patients: [], tests: [], requests: [], samples: [], items: [], payments: [] });
+    expect(labMocks.listLabWorkspace).toHaveBeenCalledWith(7, false);
+    await expect(caller("cashier").lab.createPatient({ ...input, fullName: "Patient de test" })).resolves.toBeDefined();
+    expect(labMocks.createLabPatient).toHaveBeenCalledTimes(1);
+    await expect(caller("cashier").lab.saveResult({ ...input, itemId: 1, result: "test" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("cashier").lab.validateResult({ ...input, itemId: 1 })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("cashier").lab.createTest({ ...input, code: "T1", name: "Analyse", sampleType: "sang", price: "0" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(labMocks.saveLabResult).not.toHaveBeenCalled();
+    expect(labMocks.validateLabResult).not.toHaveBeenCalled();
+    expect(labMocks.createLabTest).not.toHaveBeenCalled();
+  });
+
+  it("restricts lab workspace by role, organization membership and business profile", async () => {
+    await expect(caller("viewer").lab.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(labMocks.listLabWorkspace).not.toHaveBeenCalled();
+    await expect(caller("owner", false).lab.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner", true, { ...org, activity: "retail" }).lab.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(labMocks.listLabWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("returns result-capable workspace data only to owner and manager", async () => {
+    labMocks.listLabWorkspace.mockResolvedValue({ patients: [], tests: [], requests: [], samples: [], items: [], payments: [] });
+    await caller("manager").lab.workspace(input);
+    expect(labMocks.listLabWorkspace).toHaveBeenLastCalledWith(7, true);
+    await caller("owner").lab.workspace(input);
+    expect(labMocks.listLabWorkspace).toHaveBeenLastCalledWith(7, true);
   });
 });

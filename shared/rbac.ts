@@ -17,6 +17,10 @@ export const permissionKeys = [
   "team:read",
   "team:add",
   "settings:update",
+  "lab:access",
+  "lab:catalog:manage",
+  "lab:results:manage",
+  "lab:payments:create",
 ] as const;
 export type Permission = (typeof permissionKeys)[number];
 
@@ -24,6 +28,7 @@ const ownerManager: readonly Permission[] = permissionKeys.filter(permission => 
 const owner: readonly Permission[] = [...ownerManager, "team:add"];
 const cashier: readonly Permission[] = [
   "customers:read", "customers:create", "products:read", "sales:read", "sales:create",
+  "lab:access", "lab:payments:create",
 ];
 const viewer: readonly Permission[] = ["customers:read", "products:read"];
 
@@ -51,6 +56,10 @@ export const roleLabels: Record<OrganizationRole, string> = {
 };
 
 export const permissionMatrixRows: { label: string; permissions?: readonly Permission[]; limited?: boolean }[] = [
+  { label: "Laboratoire · accueil, patients, demandes et échantillons", permissions: ["lab:access"] },
+  { label: "Laboratoire · catalogue d’analyses", permissions: ["lab:catalog:manage"] },
+  { label: "Laboratoire · voir, saisir et valider les résultats", permissions: ["lab:results:manage"] },
+  { label: "Laboratoire · enregistrer un paiement et imprimer le reçu", permissions: ["lab:payments:create"] },
   { label: "Tableau de bord financier", permissions: ["dashboard:read"] },
   { label: "Clients · consulter", permissions: ["customers:read"] },
   { label: "Clients · créer", permissions: ["customers:create"] },

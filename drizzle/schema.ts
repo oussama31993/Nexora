@@ -1,4 +1,4 @@
-import { boolean, decimal, int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { boolean, decimal, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -114,6 +114,85 @@ export const expenses = mysqlTable("expenses", {
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
+
+export const labPatients = mysqlTable("lab_patients", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientNumber: varchar("patientNumber", { length: 40 }).notNull(),
+  fullName: varchar("fullName", { length: 160 }).notNull(),
+  phone: varchar("phone", { length: 40 }),
+  birthDate: varchar("birthDate", { length: 10 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("lab_patients_org_number_unique").on(table.organizationId, table.patientNumber)]);
+
+export const labTests = mysqlTable("lab_tests", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  code: varchar("code", { length: 40 }).notNull(),
+  name: varchar("name", { length: 160 }).notNull(),
+  sampleType: varchar("sampleType", { length: 80 }).notNull(),
+  unit: varchar("unit", { length: 40 }),
+  referenceRange: varchar("referenceRange", { length: 160 }),
+  price: decimal("price", { precision: 13, scale: 2 }).default("0").notNull(),
+  active: boolean("active").default(true).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("lab_tests_org_code_unique").on(table.organizationId, table.code)]);
+
+export const labRequests = mysqlTable("lab_requests", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientId: int("patientId").notNull(),
+  requestNumber: varchar("requestNumber", { length: 48 }).notNull(),
+  prescriber: varchar("prescriber", { length: 160 }),
+  priority: mysqlEnum("priority", ["routine", "urgent"]).default("routine").notNull(),
+  status: mysqlEnum("status", ["open", "in_progress", "results_ready", "validated"]).default("open").notNull(),
+  total: decimal("total", { precision: 13, scale: 2 }).notNull(),
+  createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("lab_requests_org_number_unique").on(table.organizationId, table.requestNumber)]);
+
+export const labSamples = mysqlTable("lab_samples", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  requestId: int("requestId").notNull(),
+  sampleNumber: varchar("sampleNumber", { length: 48 }).notNull(),
+  sampleType: varchar("sampleType", { length: 80 }).notNull(),
+  status: mysqlEnum("status", ["pending", "received", "processing", "rejected", "complete"]).default("pending").notNull(),
+  collectedAt: timestamp("collectedAt"),
+  receivedAt: timestamp("receivedAt"),
+  note: varchar("note", { length: 500 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("lab_samples_org_number_unique").on(table.organizationId, table.sampleNumber)]);
+
+export const labRequestItems = mysqlTable("lab_request_items", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  requestId: int("requestId").notNull(),
+  sampleId: int("sampleId").notNull(),
+  testId: int("testId").notNull(),
+  analysisName: varchar("analysisName", { length: 160 }).notNull(),
+  unit: varchar("unit", { length: 40 }),
+  referenceRange: varchar("referenceRange", { length: 160 }),
+  price: decimal("price", { precision: 13, scale: 2 }).notNull(),
+  result: text("result"),
+  enteredBy: varchar("enteredBy", { length: 64 }),
+  status: mysqlEnum("status", ["pending", "entered", "validated"]).default("pending").notNull(),
+  validatedBy: varchar("validatedBy", { length: 64 }),
+  validatedAt: timestamp("validatedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const labPayments = mysqlTable("lab_payments", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  requestId: int("requestId").notNull(),
+  receiptNumber: varchar("receiptNumber", { length: 48 }).notNull(),
+  amount: decimal("amount", { precision: 13, scale: 2 }).notNull(),
+  balanceAfter: decimal("balanceAfter", { precision: 13, scale: 2 }).notNull(),
+  paymentMethod: mysqlEnum("paymentMethod", ["cash", "card", "transfer"]).notNull(),
+  createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("lab_payments_org_number_unique").on(table.organizationId, table.receiptNumber)]);
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;

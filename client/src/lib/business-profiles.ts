@@ -31,6 +31,9 @@ const commerceModules: ModuleDefinition[] = [
 function modulePage(id: string, label: string, icon: string, description: string, filters: string[]) : ModuleDefinition {
   return { id: `module:${id}`, label, icon, description, filters, available: false };
 }
+function labModulePage(id: string, label: string, icon: string, description: string, filters: string[]) : ModuleDefinition {
+  return { ...modulePage(id, label, icon, description, filters), available: true };
+}
 
 function profile(id: string, label: string, category: string, commerce: boolean, modules: ModuleDefinition[]): BusinessProfile {
   return { id, label, category, commerce, modules: [...common.slice(0, 1), ...modules, ...common.slice(1)] };
@@ -51,10 +54,10 @@ export const businessProfiles: BusinessProfile[] = [
     modulePage("care-records", "Dossiers de soins", "ClipboardList", "Dossiers médicaux non livrés; NEXORA ne conserve pas de données cliniques dans ce profil.", ["Patient", "Type de soin", "Date"]),
   ]),
   profile("medical-lab", "Laboratoire médical", "Santé", false, [
-    modulePage("lab-requests", "Demandes d’analyse", "FilePlus2", "Demandes d’analyse à développer; aucune donnée de laboratoire n’est encore enregistrée.", ["Date", "Prescripteur", "Statut", "Analyse"]),
-    modulePage("samples", "Échantillons", "TestTube2", "Traçabilité des échantillons non livrée.", ["Date de prélèvement", "Type", "État"]),
-    modulePage("results", "Résultats", "FlaskConical", "Résultats d’analyse non livrés et non stockés par NEXORA.", ["Analyse", "Patient", "Date", "Validation"]),
-    modulePage("lab-reports", "Comptes rendus", "FileText", "Production et archivage des comptes rendus à développer.", ["Date", "Médecin", "Statut"]),
+    labModulePage("lab-requests", "Demandes d’analyse", "FilePlus2", "Créer une demande patient, choisir les analyses et suivre le tarif.", ["Date", "Prescripteur", "Statut", "Analyse"]),
+    labModulePage("samples", "Échantillons", "TestTube2", "Identifier les prélèvements par type et suivre leur progression.", ["Date de prélèvement", "Type", "État"]),
+    labModulePage("results", "Résultats", "FlaskConical", "Saisir les résultats et les faire valider par un responsable.", ["Analyse", "Patient", "Date", "Validation"]),
+    labModulePage("lab-reports", "Comptes rendus", "FileText", "Imprimer un compte rendu provisoire ou validé et les reçus de paiement.", ["Date", "Prescripteur", "Statut"]),
   ]),
   profile("restaurant", "Restaurant, café ou traiteur", "Restauration", true, [
     ...commerceModules,

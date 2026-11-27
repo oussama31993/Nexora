@@ -14,12 +14,22 @@ import { sdk } from "./_core/sdk";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "./_core/passwords";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
+import { createLabPatient, createLabTest, createLabRequest, createLabPayment, listLabWorkspace, saveLabResult, updateLabSample, validateLabResult } from "./lab-db";
 
 async function assertPermission(userOpenId: string, organizationId: number, permission: Permission) {
   const access = await getOrganizationAccess(userOpenId, organizationId);
   if (!access) throw new TRPCError({ code: "FORBIDDEN", message: "Vous n’avez pas accès à cet établissement." });
   if (!hasPermission(access.role, permission)) {
     throw new TRPCError({ code: "FORBIDDEN", message: "Votre rôle ne permet pas cette opération." });
+  }
+  return access;
+}
+
+async function assertLabPermission(userOpenId: string, organizationId: number, permission: Permission) {
+  const access = await assertPermission(userOpenId, organizationId, permission);
+  const activity = String(access.organization.activity ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (activity !== "medical-lab" && !activity.includes("laboratoire")) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Ce module est réservé au profil Laboratoire médical." });
   }
   return access;
 }
@@ -199,6 +209,64 @@ export const appRouter = router({
       const { organizationId, ...values } = input;
       try { return await createSale(organizationId, ctx.user.openId, values); }
       catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la vente." }); }
+    }),
+  }),
+  lab: router({
+    workspace: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
+      const access = await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
+      return listLabWorkspace(input.organizationId, hasPermission(access.role, "lab:results:manage"));
+    }),
+    createPatient: protectedProcedure.input(orgInput.extend({
+      fullName: z.string().trim().min(1).max(160), phone: z.string().trim().max(40).optional(),
+      birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
+      const { organizationId, ...values } = input;
+      return createLabPatient(organizationId, values);
+    }),
+    createTest: protectedProcedure.input(orgInput.extend({
+      code: z.string().trim().min(1).max(40), name: z.string().trim().min(1).max(160),
+      sampleType: z.string().trim().min(1).max(80), unit: z.string().trim().max(40).optional(),
+      referenceRange: z.string().trim().max(160).optional(), price: z.string().regex(/^\d{1,11}(\.\d{1,2})?$/),
+    })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:catalog:manage");
+      const { organizationId, ...values } = input;
+      try { return await createLabTest(organizationId, values); }
+      catch (error) { throw new TRPCError({ code: "CONFLICT", message: error instanceof Error ? error.message : "Le code d’analyse existe déjà." }); }
+    }),
+    createRequest: protectedProcedure.input(orgInput.extend({
+      patientId: z.number().int().positive(), prescriber: z.string().trim().max(160).optional(),
+      priority: z.enum(["routine", "urgent"]), testIds: z.array(z.number().int().positive()).min(1).max(50).refine(ids => new Set(ids).size === ids.length),
+    })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
+      const { organizationId, ...values } = input;
+      try { return await createLabRequest(organizationId, ctx.user.openId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la demande." }); }
+    }),
+    updateSample: protectedProcedure.input(orgInput.extend({
+      sampleId: z.number().int().positive(), status: z.enum(["received", "processing", "rejected"]), note: z.string().trim().max(500).optional(), collectedAt: z.string().datetime({ offset: true }).optional(),
+    })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
+      if (input.status === "rejected" && !input.note) throw new TRPCError({ code: "BAD_REQUEST", message: "Une raison doit être saisie pour rejeter un échantillon." });
+      try { return await updateLabSample(input.organizationId, input.sampleId, input.status, input.note, input.collectedAt); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de mettre à jour le prélèvement." }); }
+    }),
+    saveResult: protectedProcedure.input(orgInput.extend({ itemId: z.number().int().positive(), result: z.string().trim().min(1).max(4000) })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:results:manage");
+      try { return await saveLabResult(input.organizationId, ctx.user.openId, input.itemId, input.result); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer le résultat." }); }
+    }),
+    validateResult: protectedProcedure.input(orgInput.extend({ itemId: z.number().int().positive() })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:results:manage");
+      try { return await validateLabResult(input.organizationId, ctx.user.openId, input.itemId); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de valider le résultat." }); }
+    }),
+    recordPayment: protectedProcedure.input(orgInput.extend({
+      requestId: z.number().int().positive(), amount: z.string().regex(/^\d{1,11}(\.\d{1,2})?$/), paymentMethod,
+    })).mutation(async ({ ctx, input }) => {
+      await assertLabPermission(ctx.user.openId, input.organizationId, "lab:payments:create");
+      try { return await createLabPayment(input.organizationId, ctx.user.openId, input.requestId, input.amount, input.paymentMethod); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer le paiement." }); }
     }),
   }),
 });
