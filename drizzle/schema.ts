@@ -194,6 +194,42 @@ export const labPayments = mysqlTable("lab_payments", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, table => [uniqueIndex("lab_payments_org_number_unique").on(table.organizationId, table.receiptNumber)]);
 
+export const clinicPatients = mysqlTable("clinic_patients", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientNumber: varchar("patientNumber", { length: 40 }).notNull(),
+  fullName: varchar("fullName", { length: 160 }).notNull(),
+  phone: varchar("phone", { length: 40 }),
+  birthDate: varchar("birthDate", { length: 10 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("clinic_patients_org_number_unique").on(table.organizationId, table.patientNumber)]);
+
+export const clinicAppointments = mysqlTable("clinic_appointments", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientId: int("patientId").notNull(),
+  appointmentNumber: varchar("appointmentNumber", { length: 48 }).notNull(),
+  practitioner: varchar("practitioner", { length: 160 }),
+  appointmentType: varchar("appointmentType", { length: 120 }).notNull(),
+  scheduledAt: timestamp("scheduledAt").notNull(),
+  status: mysqlEnum("status", ["scheduled", "confirmed", "arrived", "cancelled", "completed"]).default("scheduled").notNull(),
+  note: varchar("note", { length: 500 }),
+  createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("clinic_appointments_org_number_unique").on(table.organizationId, table.appointmentNumber)]);
+
+export const clinicConsultations = mysqlTable("clinic_consultations", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientId: int("patientId").notNull(),
+  appointmentId: int("appointmentId"),
+  practitioner: varchar("practitioner", { length: 160 }),
+  consultationType: varchar("consultationType", { length: 120 }).notNull(),
+  notes: text("notes").notNull(),
+  createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Organization = typeof organizations.$inferSelect;

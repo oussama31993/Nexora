@@ -15,6 +15,7 @@ import { burnPasswordCheck, hashPassword, verifyPassword } from "./_core/passwor
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { createLabPatient, createLabTest, createLabRequest, createLabPayment, listLabWorkspace, saveLabResult, updateLabSample, validateLabResult } from "./lab-db";
+import { createClinicAppointment, createClinicConsultation, createClinicPatient, listClinicWorkspace, updateClinicAppointment } from "./clinic-db";
 
 async function assertPermission(userOpenId: string, organizationId: number, permission: Permission) {
   const access = await getOrganizationAccess(userOpenId, organizationId);
@@ -30,6 +31,15 @@ async function assertLabPermission(userOpenId: string, organizationId: number, p
   const activity = String(access.organization.activity ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   if (activity !== "medical-lab" && !activity.includes("laboratoire")) {
     throw new TRPCError({ code: "FORBIDDEN", message: "Ce module est réservé au profil Laboratoire médical." });
+  }
+  return access;
+}
+
+async function assertClinicPermission(userOpenId: string, organizationId: number, permission: Permission) {
+  const access = await assertPermission(userOpenId, organizationId, permission);
+  const activity = String(access.organization.activity ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (!["health-clinic", "cabinet medical", "cabinet dentaire", "centre de soins", "centre medical"].includes(activity)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Ce module est réservé au profil Cabinet médical." });
   }
   return access;
 }
@@ -267,6 +277,47 @@ export const appRouter = router({
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:payments:create");
       try { return await createLabPayment(input.organizationId, ctx.user.openId, input.requestId, input.amount, input.paymentMethod); }
       catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer le paiement." }); }
+    }),
+  }),
+  clinic: router({
+    workspace: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
+      const access = await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
+      return listClinicWorkspace(input.organizationId, hasPermission(access.role, "clinic:consultations:manage"));
+    }),
+    createPatient: protectedProcedure.input(orgInput.extend({
+      fullName: z.string().trim().min(1).max(160), phone: z.string().trim().max(40).optional(),
+      birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
+      const { organizationId, ...values } = input;
+      try { return await createClinicPatient(organizationId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’ajouter le patient." }); }
+    }),
+    createAppointment: protectedProcedure.input(orgInput.extend({
+      patientId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(),
+      appointmentType: z.string().trim().min(1).max(120), scheduledAt: z.string().datetime({ offset: true }),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
+      const { organizationId, ...values } = input;
+      try { return await createClinicAppointment(organizationId, ctx.user.openId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de créer le rendez-vous." }); }
+    }),
+    updateAppointment: protectedProcedure.input(orgInput.extend({
+      appointmentId: z.number().int().positive(), status: z.enum(["confirmed", "arrived", "cancelled", "completed"]),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
+      try { return await updateClinicAppointment(input.organizationId, input.appointmentId, input.status); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de mettre à jour le rendez-vous." }); }
+    }),
+    createConsultation: protectedProcedure.input(orgInput.extend({
+      patientId: z.number().int().positive(), appointmentId: z.number().int().positive().optional(),
+      practitioner: z.string().trim().max(160).optional(), consultationType: z.string().trim().min(1).max(120),
+      notes: z.string().trim().min(1).max(10000),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:consultations:manage");
+      const { organizationId, ...values } = input;
+      try { return await createClinicConsultation(organizationId, ctx.user.openId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la consultation." }); }
     }),
   }),
 });

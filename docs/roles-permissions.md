@@ -1,6 +1,6 @@
 # Matrice des rôles et permissions — NEXORA
 
-**Version de conception :** 1.4 · **Périmètre :** procédures métier et interface actuellement livrées · **Rôles persistés :** `owner`, `manager`, `cashier`, `viewer`.
+**Version de conception :** 1.5 · **Périmètre :** procédures métier et interface actuellement livrées · **Rôles persistés :** `owner`, `manager`, `cashier`, `viewer`.
 
 ## 1. Principes de sécurité
 
@@ -9,7 +9,7 @@
 3. Les permissions sont attachées au rôle du membre dans `memberships.role`. Il n’existe pas de permissions personnalisées par utilisateur ni d’écran permettant de changer le rôle d’un membre.
 4. Le propriétaire peut rattacher par adresse e-mail un compte NEXORA existant, ou créer un compte local avec nom, adresse e-mail et mot de passe initial. La création locale reste désactivée tant que la table issue de la migration additive n’est pas détectée. Elle n’envoie pas d’e-mail; le nouveau compte doit changer son mot de passe à la première connexion. Aucun rôle propriétaire ne peut être attribué par le flux.
 5. Aucun endpoint de suppression ou de changement de rôle métier n’est livré. Par conséquent, la suppression et la modification d’un rôle sont refusées à tous les rôles; les ventes validées ne peuvent pas être effacées par l’API actuelle.
-6. L’activité détermine les modules visibles, mais n’accorde aucun droit. Le profil Laboratoire médical dispose de tables et procédures dédiées pour patients, catalogue d’analyses, demandes, échantillons, résultats et paiements; cela ne constitue ni un dossier médical complet ni une interprétation des résultats. Les rendez-vous, consultations, ordonnances, dossiers de soins, fournisseurs et modules pharmacie restent non livrés.
+6. L’activité détermine les modules visibles, mais n’accorde aucun droit. Le profil Laboratoire dispose de procédures et tables dédiées pour patients, catalogue d’analyses, demandes, échantillons, résultats et paiements; cela ne constitue ni un dossier médical complet ni une interprétation des résultats. Le Cabinet médical dispose de patients et rendez-vous opérationnels pour `owner`/`manager`/`cashier`, ainsi que de consultations et notes réservées à `owner`/`manager`; ordonnances, dossiers de soins et fournisseurs restent non livrés.
 7. Les protections de l’interface sont une aide d’usage. L’autorisation effective appartient aux procédures serveur. Les secrets d’application, paramètres de compte de plateforme et privilèges d’administration globale ne sont pas des droits d’établissement.
 
 ## 2. Légende
@@ -46,7 +46,9 @@
 | Laboratoire : catalogue d’analyses | R/C | R/C | R | — |
 | Laboratoire : résultats et validation | R/C/M avant validation | R/C/M avant validation | — | — |
 | Laboratoire : paiements et reçus | R/C | R/C | R/C | — |
-| Rendez-vous, consultations, ordonnances, dossiers, fournisseurs | — | — | — | — |
+| Cabinet : patients et rendez-vous | R/C | R/C | R/C | — |
+| Cabinet : consultations et notes cliniques | R/C | R/C | — | — |
+| Ordonnances, dossiers de soins, fournisseurs | — | — | — | — |
 
 ### Justification des rôles
 
@@ -96,17 +98,19 @@ La matrice est une politique appliquée, pas un éditeur de droits. Le rattachem
 | `lab.createTest` | `lab:catalog:manage`; activité Laboratoire exigée |
 | `lab.saveResult`, `lab.validateResult` | `lab:results:manage`; activité Laboratoire exigée |
 | `lab.recordPayment` | `lab:payments:create`; activité Laboratoire exigée |
+| `clinic.workspace`, `clinic.createPatient`, `clinic.createAppointment`, `clinic.updateAppointment` | `clinic:access`; activité Cabinet exigée; patients/rendez-vous isolés par établissement |
+| `clinic.createConsultation` | `clinic:consultations:manage`; activité Cabinet exigée; patient et rendez-vous vérifiés dans le même établissement |
 | `workspace.update` | `settings:update` |
 | `workspace.list` | lecture des rattachements et métadonnées des établissements du compte connecté |
 | `workspace.create` | tout utilisateur authentifié peut créer son propre établissement; le créateur devient propriétaire |
 
-Le module Laboratoire conserve patients, analyses, demandes, échantillons, résultats et paiements dans des tables distinctes du Commerce; les contrôles vérifient l’établissement sur chaque chemin de lecture/écriture. La validation fige le résultat dans les mutations ordinaires; les montants de reçu gardent le solde restant. Les reçus financiers et comptes rendus de résultats ont des rendus imprimables distincts. Aucun module rendez-vous, consultation, ordonnance, dossier de soins ou fournisseur dédié n’est livré.
+Le module Laboratoire conserve patients, analyses, demandes, échantillons, résultats et paiements dans des tables distinctes du Commerce; les contrôles vérifient l’établissement sur chaque chemin de lecture/écriture. La validation fige le résultat dans les mutations ordinaires; les montants de reçu gardent le solde restant. Les reçus financiers et comptes rendus de résultats ont des rendus imprimables distincts. Le Cabinet stocke séparément patients, rendez-vous et consultations; les transitions de rendez-vous sont contrôlées. Les réponses Agenda n’incluent aucune note libre; les consultations et leurs notes sont omises côté serveur pour l’accueil. Aucun module ordonnance, dossier de soins complet, fournisseur ou conformité réglementaire n’est livré.
 
 Aucune `organizationId` seule ne prouve un droit. Le flux d’ajout vérifie le rôle propriétaire et l’accès à l’établissement côté serveur. Il n’expose pas de répertoire de comptes et ne crée pas de privilège `owner` pour la nouvelle adhésion.
 
 ## 6. Stockage, audit et évolution
 
-La migration `drizzle/0003_laboratory_workflows.sql` a été générée puis appliquée sans suppression ni modification de tables existantes. Le schéma confirme six tables dédiées au domaine laboratoire; les tests d’accès utilisent des fonctions simulées et ne créent aucun dossier de patient.
+Les migrations `drizzle/0003_laboratory_workflows.sql` et `drizzle/0004_clinic_workflows.sql` sont additives. La migration Cabinet ajoute seulement `clinic_patients`, `clinic_appointments` et `clinic_consultations`, sans données métier initiales. Les tests RBAC utilisent des fonctions simulées et ne créent aucun dossier de patient; l’application partagée n’a reçu que le schéma, pas de dossiers fictifs.
 
 Le rôle reste stocké dans `memberships.role`. Une migration additive crée `local_credentials`, indexe l’adresse normalisée et conserve le hash, l’état de changement initial et le verrouillage des tentatives. Les comptes locaux partagent `users.openId` et le format de session actuel; les cookies locaux sont HTTP-only, `Secure`, `SameSite=None` pour le Preview intégré et limités à 12 heures. Les mutations tRPC utilisent une protection CSRF double-submit. La migration doit être appliquée avant activation en base; l’interface et les endpoints sont fermés par défaut tant que la table n’est pas détectée. Elle n’est pas exécutée pendant les tests contre la base partagée. Aucun parcours de récupération/réinitialisation des mots de passe locaux n’est encore fourni; aucun courriel de réinitialisation n’est prétendu. Les créations de ventes/dépenses et ajustements de stock conservent leurs auteurs. Il n’y a pas de journal d’audit général des lectures ou changements de rôles; les dates d’adhésion ne sont pas un audit d’activité.
 

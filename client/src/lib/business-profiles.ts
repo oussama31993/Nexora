@@ -47,9 +47,9 @@ export const businessProfiles: BusinessProfile[] = [
     modulePage("suppliers", "Fournisseurs", "Truck", "Référentiel fournisseur et approvisionnements à développer.", ["Recherche", "Catégorie", "Échéance"]),
   ]),
   profile("health-clinic", "Cabinet médical, dentaire ou centre de soins", "Santé", false, [
-    modulePage("patients", "Patients", "HeartPulse", "Espace patient distinct des clients commerciaux. Les dossiers patients ne sont pas encore enregistrés dans NEXORA.", ["Recherche patient", "Statut du dossier", "Médecin"]),
-    modulePage("appointments", "Rendez-vous", "CalendarDays", "Agenda de soins à développer; aucun rendez-vous n’est actuellement persisté.", ["Date", "Praticien", "Statut", "Type de soin"]),
-    modulePage("consultations", "Consultations", "Stethoscope", "Parcours de consultation à concevoir avec validation métier.", ["Date", "Praticien", "Type de consultation"]),
+    { ...modulePage("patients", "Patients", "HeartPulse", "Ajouter et rechercher les patients rattachés à ce cabinet.", ["Recherche patient", "Téléphone", "Date de naissance"]), available: true },
+    { ...modulePage("appointments", "Rendez-vous", "CalendarDays", "Créer et suivre les rendez-vous des patients de ce cabinet.", ["Date", "Praticien", "Statut", "Type de soin"]), available: true },
+    { ...modulePage("consultations", "Consultations", "Stethoscope", "Enregistrer les consultations; les notes sont réservées au propriétaire et au responsable.", ["Date", "Praticien", "Type de consultation"]), available: true },
     modulePage("prescriptions", "Ordonnances", "FileText", "Gestion des prescriptions non livrée; aucune ordonnance n’est créée ou conservée ici.", ["Date", "Patient", "Prescripteur", "Statut"]),
     modulePage("care-records", "Dossiers de soins", "ClipboardList", "Dossiers médicaux non livrés; NEXORA ne conserve pas de données cliniques dans ce profil.", ["Patient", "Type de soin", "Date"]),
   ]),

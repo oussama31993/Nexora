@@ -28,9 +28,14 @@ const labMocks = vi.hoisted(() => ({
   listLabWorkspace: vi.fn(), createLabPatient: vi.fn(), createLabTest: vi.fn(), createLabRequest: vi.fn(),
   updateLabSample: vi.fn(), saveLabResult: vi.fn(), validateLabResult: vi.fn(), createLabPayment: vi.fn(),
 }));
+const clinicMocks = vi.hoisted(() => ({
+  listClinicWorkspace: vi.fn(), createClinicPatient: vi.fn(), createClinicAppointment: vi.fn(),
+  updateClinicAppointment: vi.fn(), createClinicConsultation: vi.fn(),
+}));
 
 vi.mock("./db", () => dbMocks);
 vi.mock("./lab-db", () => labMocks);
+vi.mock("./clinic-db", () => clinicMocks);
 vi.mock("./_core/passwords", () => ({
   burnPasswordCheck: vi.fn(),
   hashPassword: vi.fn().mockResolvedValue("scrypt$test-hash"),
@@ -186,5 +191,38 @@ describe("NEXORA RBAC server enforcement", () => {
     expect(labMocks.listLabWorkspace).toHaveBeenLastCalledWith(7, true);
     await caller("owner").lab.workspace(input);
     expect(labMocks.listLabWorkspace).toHaveBeenLastCalledWith(7, true);
+  });
+
+  it("allows clinic reception for cashier but excludes consultation notes and blocks consultation writes", async () => {
+    const clinicOrg = { ...org, activity: "health-clinic" };
+    clinicMocks.listClinicWorkspace.mockResolvedValue({ patients: [], appointments: [], consultations: [] });
+    clinicMocks.createClinicPatient.mockResolvedValue({ id: 1 });
+    clinicMocks.createClinicAppointment.mockResolvedValue({ id: 2 });
+    await expect(caller("cashier", true, clinicOrg).clinic.workspace(input)).resolves.toEqual({ patients: [], appointments: [], consultations: [] });
+    expect(clinicMocks.listClinicWorkspace).toHaveBeenCalledWith(7, false);
+    await expect(caller("cashier", true, clinicOrg).clinic.createPatient({ ...input, fullName: "Patient de test" })).resolves.toEqual({ id: 1 });
+    await expect(caller("cashier", true, clinicOrg).clinic.createAppointment({
+      ...input, patientId: 1, appointmentType: "Consultation", scheduledAt: "2026-12-01T09:00:00.000Z",
+    })).resolves.toBeDefined();
+    await expect(caller("cashier", true, clinicOrg).clinic.createConsultation({
+      ...input, patientId: 1, consultationType: "Suivi", notes: "Note privée",
+    })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(clinicMocks.createClinicConsultation).not.toHaveBeenCalled();
+  });
+
+  it("restricts clinic consultations to owner/manager and rejects non-clinic or cross-organization access", async () => {
+    const clinicOrg = { ...org, activity: "health-clinic" };
+    clinicMocks.listClinicWorkspace.mockResolvedValue({ patients: [], appointments: [], consultations: [] });
+    clinicMocks.createClinicConsultation.mockResolvedValue({ id: 9 });
+    await caller("owner", true, clinicOrg).clinic.workspace(input);
+    expect(clinicMocks.listClinicWorkspace).toHaveBeenLastCalledWith(7, true);
+    await caller("manager", true, clinicOrg).clinic.workspace(input);
+    expect(clinicMocks.listClinicWorkspace).toHaveBeenLastCalledWith(7, true);
+    await expect(caller("manager", true, clinicOrg).clinic.createConsultation({
+      ...input, patientId: 1, consultationType: "Suivi", notes: "Note privée",
+    })).resolves.toEqual({ id: 9 });
+    await expect(caller("viewer", true, clinicOrg).clinic.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner", false, clinicOrg).clinic.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner", true, { ...clinicOrg, activity: "retail" }).clinic.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });

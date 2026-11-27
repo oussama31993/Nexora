@@ -29,6 +29,13 @@
       "when": 1795767181355,
       "tag": "0003_laboratory_workflows",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1795768224416,
+      "tag": "0004_clinic_workflows",
+      "breakpoints": true
     }
   ]
 }
