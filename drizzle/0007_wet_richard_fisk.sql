@@ -1,0 +1,1 @@
+ALTER TABLE `clinic_prescription_history` MODIFY COLUMN `snapshot` mediumtext NOT NULL;

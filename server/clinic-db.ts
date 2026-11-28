@@ -103,3 +103,75 @@ export async function createClinicConsultation(organizationId: number, userOpenI
     return { id: Number(inserted[0].insertId), organizationId, patientId: input.patientId, appointmentId: input.appointmentId ?? null, createdAt: new Date() };
   });
 }
+
+
+import { clinicLabRequests, clinicPrescriptionHistory, clinicPrescriptionItems, clinicPrescriptions } from "../drizzle/schema";
+
+export type PrescriptionLineInput = {
+  medicineCode?: string;
+  medicineLabel: string;
+  dosage?: string;
+  route?: string;
+  frequency?: string;
+  duration?: string;
+  instructions?: string;
+};
+
+export async function listClinicClinicalRecords(organizationId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  const [prescriptions, items, analyses] = await Promise.all([
+    db.select({ prescription: clinicPrescriptions, fullName: clinicPatients.fullName, patientNumber: clinicPatients.patientNumber })
+      .from(clinicPrescriptions)
+      .innerJoin(clinicPatients, and(eq(clinicPrescriptions.patientId, clinicPatients.id), eq(clinicPatients.organizationId, organizationId)))
+      .where(eq(clinicPrescriptions.organizationId, organizationId)).orderBy(desc(clinicPrescriptions.createdAt)).limit(500),
+    db.select().from(clinicPrescriptionItems).where(eq(clinicPrescriptionItems.organizationId, organizationId)).limit(2500),
+    db.select({ request: clinicLabRequests, fullName: clinicPatients.fullName, patientNumber: clinicPatients.patientNumber })
+      .from(clinicLabRequests)
+      .innerJoin(clinicPatients, and(eq(clinicLabRequests.patientId, clinicPatients.id), eq(clinicPatients.organizationId, organizationId)))
+      .where(eq(clinicLabRequests.organizationId, organizationId)).orderBy(desc(clinicLabRequests.createdAt)).limit(500),
+  ]);
+  return {
+    prescriptions: prescriptions.map(({ prescription, ...patient }) => ({ ...prescription, patient, items: items.filter(item => item.prescriptionId === prescription.id) })),
+    labRequests: analyses.map(({ request, ...patient }) => ({ ...request, patient })),
+  };
+}
+
+export async function createClinicPrescription(organizationId: number, userId: string, input: { patientId: number; practitioner?: string; notes?: string; items: PrescriptionLineInput[] }) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const patient = (await tx.select().from(clinicPatients).where(and(eq(clinicPatients.id, input.patientId), eq(clinicPatients.organizationId, organizationId))).limit(1))[0];
+    if (!patient) throw new Error("Patient introuvable dans cet établissement.");
+    const inserted = await tx.insert(clinicPrescriptions).values({ organizationId, patientId: input.patientId, practitioner: input.practitioner || null, notes: input.notes || null, createdBy: userId, updatedBy: userId });
+    const id = Number(inserted[0].insertId);
+    await tx.insert(clinicPrescriptionItems).values(input.items.map(item => ({ organizationId, prescriptionId: id, medicineCode: item.medicineCode || null, medicineLabel: item.medicineLabel, dosage: item.dosage || null, route: item.route || null, frequency: item.frequency || null, duration: item.duration || null, instructions: item.instructions || null })));
+    return { id, patientId: input.patientId };
+  });
+}
+
+export async function updateClinicPrescription(organizationId: number, prescriptionId: number, userId: string, input: { practitioner?: string; notes?: string; items: PrescriptionLineInput[] }) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const old = (await tx.select().from(clinicPrescriptions).where(and(eq(clinicPrescriptions.id, prescriptionId), eq(clinicPrescriptions.organizationId, organizationId))).limit(1).for("update"))[0];
+    if (!old) throw new Error("Ordonnance introuvable dans cet établissement.");
+    const oldItems = await tx.select().from(clinicPrescriptionItems).where(and(eq(clinicPrescriptionItems.prescriptionId, prescriptionId), eq(clinicPrescriptionItems.organizationId, organizationId)));
+    await tx.insert(clinicPrescriptionHistory).values({ organizationId, prescriptionId, changedBy: userId, snapshot: JSON.stringify({ prescription: old, items: oldItems }) });
+    await tx.update(clinicPrescriptions).set({ practitioner: input.practitioner || null, notes: input.notes || null, updatedBy: userId, updatedAt: new Date() }).where(and(eq(clinicPrescriptions.id, prescriptionId), eq(clinicPrescriptions.organizationId, organizationId)));
+    await tx.delete(clinicPrescriptionItems).where(and(eq(clinicPrescriptionItems.prescriptionId, prescriptionId), eq(clinicPrescriptionItems.organizationId, organizationId)));
+    if (input.items.length) await tx.insert(clinicPrescriptionItems).values(input.items.map(item => ({ organizationId, prescriptionId, medicineCode: item.medicineCode || null, medicineLabel: item.medicineLabel, dosage: item.dosage || null, route: item.route || null, frequency: item.frequency || null, duration: item.duration || null, instructions: item.instructions || null })));
+    return { success: true };
+  });
+}
+
+export async function createClinicLabRequests(organizationId: number, userId: string, input: { patientId: number; practitioner?: string; analyses: string[]; instructions?: string }) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  return db.transaction(async tx => {
+    const patient = (await tx.select().from(clinicPatients).where(and(eq(clinicPatients.id, input.patientId), eq(clinicPatients.organizationId, organizationId))).limit(1))[0];
+    if (!patient) throw new Error("Patient introuvable dans cet établissement.");
+    await tx.insert(clinicLabRequests).values(input.analyses.map(analysisName => ({ organizationId, patientId: input.patientId, practitioner: input.practitioner || null, analysisName, instructions: input.instructions || null, createdBy: userId })));
+    return { success: true, count: input.analyses.length };
+  });
+}

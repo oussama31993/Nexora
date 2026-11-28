@@ -50,8 +50,8 @@ export const businessProfiles: BusinessProfile[] = [
     { ...modulePage("patients", "Patients", "HeartPulse", "Ajouter et rechercher les patients rattachés à ce cabinet.", ["Recherche patient", "Téléphone", "Date de naissance"]), available: true },
     { ...modulePage("appointments", "Rendez-vous", "CalendarDays", "Créer et suivre les rendez-vous des patients de ce cabinet.", ["Date", "Praticien", "Statut", "Type de soin"]), available: true },
     { ...modulePage("consultations", "Consultations", "Stethoscope", "Enregistrer les consultations; les notes sont réservées au propriétaire et au responsable.", ["Date", "Praticien", "Type de consultation"]), available: true },
-    modulePage("prescriptions", "Ordonnances", "FileText", "Gestion des prescriptions non livrée; aucune ordonnance n’est créée ou conservée ici.", ["Date", "Patient", "Prescripteur", "Statut"]),
-    modulePage("care-records", "Dossiers de soins", "ClipboardList", "Dossiers médicaux non livrés; NEXORA ne conserve pas de données cliniques dans ce profil.", ["Patient", "Type de soin", "Date"]),
+    { ...modulePage("prescriptions", "Ordonnances", "FileText", "Créer, modifier, imprimer et retrouver les prescriptions du patient; chaque modification conserve une version antérieure.", ["Date", "Patient", "Prescripteur"]), available: true },
+    { ...modulePage("care-records", "Dossiers de soins", "ClipboardList", "Historique chronologique par patient des consultations, ordonnances et analyses demandées.", ["Patient", "Type de soin", "Date"]), available: true },
   ]),
   profile("medical-lab", "Laboratoire médical", "Santé", false, [
     labModulePage("lab-requests", "Demandes d’analyse", "FilePlus2", "Créer une demande patient, choisir les analyses et suivre le tarif.", ["Date", "Prescripteur", "Statut", "Analyse"]),

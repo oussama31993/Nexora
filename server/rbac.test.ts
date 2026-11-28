@@ -30,7 +30,8 @@ const labMocks = vi.hoisted(() => ({
 }));
 const clinicMocks = vi.hoisted(() => ({
   listClinicWorkspace: vi.fn(), createClinicPatient: vi.fn(), createClinicAppointment: vi.fn(),
-  updateClinicAppointment: vi.fn(), createClinicConsultation: vi.fn(),
+  updateClinicAppointment: vi.fn(), createClinicConsultation: vi.fn(), createClinicPrescription: vi.fn(),
+  updateClinicPrescription: vi.fn(), createClinicLabRequests: vi.fn(), listClinicClinicalRecords: vi.fn(),
 }));
 
 vi.mock("./db", () => dbMocks);
@@ -224,5 +225,27 @@ describe("NEXORA RBAC server enforcement", () => {
     await expect(caller("viewer", true, clinicOrg).clinic.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(caller("owner", false, clinicOrg).clinic.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(caller("owner", true, { ...clinicOrg, activity: "retail" }).clinic.workspace(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("restricts clinical records and prescription creation/modification to authorized clinic roles", async () => {
+    const clinicOrg = { ...org, activity: "health-clinic" };
+    const item = { medicineLabel: "Produit", dosage: "Selon prescription" };
+    const prescription = { ...input, patientId: 4, items: [item] };
+    clinicMocks.listClinicClinicalRecords.mockResolvedValue({ prescriptions: [], labRequests: [] });
+    clinicMocks.createClinicPrescription.mockResolvedValue({ id: 12 });
+    clinicMocks.updateClinicPrescription.mockResolvedValue({ success: true });
+    clinicMocks.createClinicLabRequests.mockResolvedValue({ success: true, count: 1 });
+
+    await expect(caller("cashier", true, clinicOrg).clinic.clinicalRecords(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("cashier", true, clinicOrg).clinic.updatePrescription({ ...input, prescriptionId: 12, items: [item] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(clinicMocks.listClinicClinicalRecords).not.toHaveBeenCalled();
+    expect(clinicMocks.updateClinicPrescription).not.toHaveBeenCalled();
+
+    await expect(caller("manager", true, clinicOrg).clinic.clinicalRecords(input)).resolves.toEqual({ prescriptions: [], labRequests: [] });
+    await expect(caller("manager", true, clinicOrg).clinic.createPrescription(prescription)).resolves.toEqual({ id: 12 });
+    await expect(caller("owner", true, clinicOrg).clinic.updatePrescription({ ...input, prescriptionId: 12, items: [item] })).resolves.toEqual({ success: true });
+    await expect(caller("manager", true, clinicOrg).clinic.createLabRequests({ ...input, patientId: 4, analyses: ["Hémogramme"] })).resolves.toMatchObject({ count: 1 });
+    await expect(caller("owner", false, clinicOrg).clinic.updatePrescription({ ...input, prescriptionId: 12, items: [item] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner", true, { ...clinicOrg, activity: "retail" }).clinic.updatePrescription({ ...input, prescriptionId: 12, items: [item] })).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });

@@ -23,12 +23,12 @@ describe("business profiles", () => {
     expect(laboratory.modules.map(item => item.label)).toContain("Résultats");
   });
 
-  it("marks only the delivered clinic workflows available", () => {
+  it("marks patient, appointment, consultation, prescription and care-history workflows available", () => {
     const clinic = getBusinessProfile("health-clinic");
     const available = clinic.modules.filter(item => item.id.startsWith("module:") && item.available).map(item => item.id);
-    expect(available).toEqual(["module:patients", "module:appointments", "module:consultations"]);
-    expect(clinic.modules.find(item => item.id === "module:prescriptions")?.available).toBe(false);
-    expect(clinic.modules.find(item => item.id === "module:care-records")?.available).toBe(false);
+    expect(available).toEqual(["module:patients", "module:appointments", "module:consultations", "module:prescriptions", "module:care-records"]);
+    expect(clinic.modules.find(item => item.id === "module:prescriptions")?.description).toContain("modifier");
+    expect(clinic.modules.find(item => item.id === "module:care-records")?.description).toContain("chronologique");
   });
 
   it("keeps sales and stock for profiles that use commercial operations", () => {

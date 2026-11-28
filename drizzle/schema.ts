@@ -1,4 +1,4 @@
-import { boolean, decimal, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, decimal, int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -227,6 +227,52 @@ export const clinicConsultations = mysqlTable("clinic_consultations", {
   consultationType: varchar("consultationType", { length: 120 }).notNull(),
   notes: text("notes").notNull(),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const clinicPrescriptions = mysqlTable("clinic_prescriptions", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientId: int("patientId").notNull(),
+  practitioner: varchar("practitioner", { length: 160 }),
+  notes: text("notes"),
+  createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedBy: varchar("updatedBy", { length: 64 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+});
+
+export const clinicPrescriptionItems = mysqlTable("clinic_prescription_items", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  prescriptionId: int("prescriptionId").notNull(),
+  medicineCode: varchar("medicineCode", { length: 100 }),
+  medicineLabel: varchar("medicineLabel", { length: 500 }).notNull(),
+  dosage: varchar("dosage", { length: 300 }),
+  route: varchar("route", { length: 120 }),
+  frequency: varchar("frequency", { length: 300 }),
+  duration: varchar("duration", { length: 160 }),
+  instructions: text("instructions"),
+});
+
+export const clinicLabRequests = mysqlTable("clinic_lab_requests", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  patientId: int("patientId").notNull(),
+  practitioner: varchar("practitioner", { length: 160 }),
+  analysisName: varchar("analysisName", { length: 240 }).notNull(),
+  instructions: text("instructions"),
+  status: mysqlEnum("status", ["requested", "sent", "cancelled"]).default("requested").notNull(),
+  createdBy: varchar("createdBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const clinicPrescriptionHistory = mysqlTable("clinic_prescription_history", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  prescriptionId: int("prescriptionId").notNull(),
+  changedBy: varchar("changedBy", { length: 64 }).notNull(),
+  snapshot: mediumtext("snapshot").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 

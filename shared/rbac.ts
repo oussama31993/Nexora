@@ -23,6 +23,8 @@ export const permissionKeys = [
   "lab:payments:create",
   "clinic:access",
   "clinic:consultations:manage",
+  "clinic:prescriptions:manage",
+  "clinic:history:read",
 ] as const;
 export type Permission = (typeof permissionKeys)[number];
 
@@ -60,6 +62,7 @@ export const roleLabels: Record<OrganizationRole, string> = {
 export const permissionMatrixRows: { label: string; permissions?: readonly Permission[]; limited?: boolean }[] = [
   { label: "Cabinet médical · patients et rendez-vous", permissions: ["clinic:access"] },
   { label: "Cabinet médical · consultations et notes cliniques", permissions: ["clinic:consultations:manage"] },
+  { label: "Cabinet médical · ordonnances, analyses prescrites et dossier de soins", permissions: ["clinic:prescriptions:manage", "clinic:history:read"] },
   { label: "Laboratoire · accueil, patients, demandes et échantillons", permissions: ["lab:access"] },
   { label: "Laboratoire · catalogue d’analyses", permissions: ["lab:catalog:manage"] },
   { label: "Laboratoire · voir, saisir et valider les résultats", permissions: ["lab:results:manage"] },

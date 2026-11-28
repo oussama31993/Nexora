@@ -15,7 +15,7 @@ import { burnPasswordCheck, hashPassword, verifyPassword } from "./_core/passwor
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { createLabPatient, createLabTest, createLabRequest, createLabPayment, listLabWorkspace, saveLabResult, updateLabSample, validateLabResult } from "./lab-db";
-import { createClinicAppointment, createClinicConsultation, createClinicPatient, listClinicWorkspace, updateClinicAppointment } from "./clinic-db";
+import { createClinicAppointment, createClinicConsultation, createClinicLabRequests, createClinicPatient, createClinicPrescription, listClinicClinicalRecords, listClinicWorkspace, updateClinicAppointment, updateClinicPrescription } from "./clinic-db";
 
 async function assertPermission(userOpenId: string, organizationId: number, permission: Permission) {
   const access = await getOrganizationAccess(userOpenId, organizationId);
@@ -284,6 +284,10 @@ export const appRouter = router({
       const access = await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
       return listClinicWorkspace(input.organizationId, hasPermission(access.role, "clinic:consultations:manage"));
     }),
+    clinicalRecords: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:history:read");
+      return listClinicClinicalRecords(input.organizationId);
+    }),
     createPatient: protectedProcedure.input(orgInput.extend({
       fullName: z.string().trim().min(1).max(160), phone: z.string().trim().max(40).optional(),
       birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -318,6 +322,32 @@ export const appRouter = router({
       const { organizationId, ...values } = input;
       try { return await createClinicConsultation(organizationId, ctx.user.openId, values); }
       catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la consultation." }); }
+    }),
+    createPrescription: protectedProcedure.input(orgInput.extend({
+      patientId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(), notes: z.string().trim().max(5000).optional(),
+      items: z.array(z.object({ medicineCode: z.string().max(100).optional(), medicineLabel: z.string().trim().min(1).max(500), dosage: z.string().trim().max(300).optional(), route: z.string().trim().max(120).optional(), frequency: z.string().trim().max(300).optional(), duration: z.string().trim().max(160).optional(), instructions: z.string().trim().max(2000).optional() })).min(1).max(30),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:prescriptions:manage");
+      const { organizationId, ...values } = input;
+      try { return await createClinicPrescription(organizationId, ctx.user.openId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer l’ordonnance." }); }
+    }),
+    updatePrescription: protectedProcedure.input(orgInput.extend({
+      prescriptionId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(), notes: z.string().trim().max(5000).optional(),
+      items: z.array(z.object({ medicineCode: z.string().max(100).optional(), medicineLabel: z.string().trim().min(1).max(500), dosage: z.string().trim().max(300).optional(), route: z.string().trim().max(120).optional(), frequency: z.string().trim().max(300).optional(), duration: z.string().trim().max(160).optional(), instructions: z.string().trim().max(2000).optional() })).min(1).max(30),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:prescriptions:manage");
+      const { organizationId, prescriptionId, ...values } = input;
+      try { return await updateClinicPrescription(organizationId, prescriptionId, ctx.user.openId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de modifier l’ordonnance." }); }
+    }),
+    createLabRequests: protectedProcedure.input(orgInput.extend({
+      patientId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(), analyses: z.array(z.string().trim().min(1).max(240)).min(1).max(30), instructions: z.string().trim().max(2000).optional(),
+    })).mutation(async ({ ctx, input }) => {
+      await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:prescriptions:manage");
+      const { organizationId, ...values } = input;
+      try { return await createClinicLabRequests(organizationId, ctx.user.openId, values); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer les analyses." }); }
     }),
   }),
 });
