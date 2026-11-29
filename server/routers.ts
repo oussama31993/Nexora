@@ -1,11 +1,13 @@
 import { COOKIE_NAME } from "@shared/const";
-import { hasPermission, canReadProductCost, type Permission } from "@shared/rbac";
+import { hasPermission, canReadProductCost, permissionKeys, roleLabels, rolePermissions, type Permission } from "@shared/rbac";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
   getOrganizationAccess, listOrganizations, createOrganization, updateOrganization,
   listCustomers, saveCustomer, listProducts, saveProduct, listExpenses, createExpense,
   createSale, listSales, getSaleItems, getDashboard, listMembers, addExistingUserToOrganization,
+  listPlatformOrganizations, listOrganizationRoles, createOrganizationRole, updateOrganizationRole, deleteOrganizationRole,
+  updateMemberRole, listOrganizationCategories, createOrganizationCategory, renameOrganizationCategory, deleteOrganizationCategory,
   getLocalCredentialByEmail, recordLocalLoginFailure, recordLocalLoginSuccess,
   updateInitialLocalPassword, createLocalAccountForOrganization, isLocalAuthAvailable,
 } from "./db";
@@ -20,10 +22,30 @@ import { createClinicAppointment, createClinicConsultation, createClinicLabReque
 async function assertPermission(userOpenId: string, organizationId: number, permission: Permission) {
   const access = await getOrganizationAccess(userOpenId, organizationId);
   if (!access) throw new TRPCError({ code: "FORBIDDEN", message: "Vous n’avez pas accès à cet établissement." });
-  if (!hasPermission(access.role, permission)) {
+  if (!hasPermission(access.role, permission, access.permissions)) {
     throw new TRPCError({ code: "FORBIDDEN", message: "Votre rôle ne permet pas cette opération." });
   }
   return access;
+}
+
+async function assertStoreOwner(userOpenId: string, organizationId: number) {
+  const access = await getOrganizationAccess(userOpenId, organizationId);
+  if (!access || access.role !== "owner") {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Seul l’owner de ce magasin peut gérer les attributions de rôle." });
+  }
+  return access;
+}
+
+const platformAdminProcedure = protectedProcedure.use(({ ctx, next }) => {
+  if (ctx.user.role !== "admin") {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Cette opération est réservée à l’administrateur global de NEXORA." });
+  }
+  return next({ ctx });
+});
+
+function isDuplicateEntry(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error
+    && (error as { code?: string }).code === "ER_DUP_ENTRY";
 }
 
 async function assertLabPermission(userOpenId: string, organizationId: number, permission: Permission) {
@@ -47,6 +69,10 @@ async function assertClinicPermission(userOpenId: string, organizationId: number
 const orgInput = z.object({ organizationId: z.number().int().positive() });
 const paymentMethod = z.enum(["cash", "card", "transfer"]);
 const localEmail = z.string().trim().email().max(320);
+const roleKeyInput = z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/).refine(value => value !== "owner");
+const rolePermissionsInput = z.array(z.enum(permissionKeys)).max(permissionKeys.length)
+  .refine(values => new Set(values).size === values.length, "Une permission ne peut être sélectionnée qu’une seule fois.")
+  .refine(values => !values.includes("team:add"), "La permission d’ajout d’un membre est réservée à l’owner du magasin.");
 const localSessionMs = 12 * 60 * 60 * 1000;
 
 export const appRouter = router({
@@ -109,27 +135,45 @@ export const appRouter = router({
       await assertPermission(ctx.user.openId, input.organizationId, "team:read");
       return listMembers(input.organizationId);
     }),
+    roles: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
+      await assertPermission(ctx.user.openId, input.organizationId, "team:read");
+      const roles = await listOrganizationRoles(input.organizationId);
+      return [{ roleKey: "owner", name: roleLabels.owner, permissions: rolePermissions.owner, isSystem: true, fixed: true }, ...roles];
+    }),
     addMember: protectedProcedure.input(orgInput.extend({
       email: localEmail,
-      role: z.enum(["manager", "cashier", "viewer"]),
+      role: roleKeyInput,
     })).mutation(async ({ ctx, input }) => {
-      await assertPermission(ctx.user.openId, input.organizationId, "team:add");
-      const result = await addExistingUserToOrganization(input.organizationId, input.email, input.role);
+      await assertStoreOwner(ctx.user.openId, input.organizationId);
+      const result = await addExistingUserToOrganization(ctx.user.openId, input.organizationId, input.email, input.role);
       if (result.status === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Aucun compte NEXORA inscrit ne correspond à cette adresse." });
       if (result.status === "ambiguous") throw new TRPCError({ code: "CONFLICT", message: "Plusieurs comptes correspondent à cette adresse; contactez le support." });
       if (result.status === "already_member") throw new TRPCError({ code: "CONFLICT", message: "Cette personne est déjà membre de l’établissement." });
+      if (result.status === "forbidden") throw new TRPCError({ code: "FORBIDDEN", message: "Seul l’owner de ce magasin peut ajouter un membre." });
+      if (result.status === "organization_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Établissement introuvable." });
+      if (result.status === "invalid_role") throw new TRPCError({ code: "BAD_REQUEST", message: "Ce rôle n’existe pas dans cet établissement." });
       return { success: true } as const;
     }),
+    updateMemberRole: protectedProcedure.input(orgInput.extend({ membershipId: z.number().int().positive(), role: roleKeyInput }))
+      .mutation(async ({ ctx, input }) => {
+        await assertStoreOwner(ctx.user.openId, input.organizationId);
+        const result = await updateMemberRole(ctx.user.openId, input.organizationId, input.membershipId, input.role);
+        if (result === "forbidden") throw new TRPCError({ code: "FORBIDDEN", message: "Seul l’owner de ce magasin peut changer un rôle." });
+        if (result === "organization_not_found" || result === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Membre ou établissement introuvable." });
+        if (result === "protected_owner") throw new TRPCError({ code: "FORBIDDEN", message: "Le rôle owner ne peut pas être modifié depuis l’équipe." });
+        if (result === "invalid_role") throw new TRPCError({ code: "BAD_REQUEST", message: "Ce rôle n’existe pas dans cet établissement." });
+        return { success: true } as const;
+      }),
     createLocalMember: protectedProcedure.input(orgInput.extend({
       name: z.string().trim().min(2).max(160),
       email: localEmail,
       password: z.string().min(12).max(128),
-      role: z.enum(["manager", "cashier", "viewer"]),
+      role: roleKeyInput,
     })).mutation(async ({ ctx, input }) => {
-      await assertPermission(ctx.user.openId, input.organizationId, "team:add");
+      await assertStoreOwner(ctx.user.openId, input.organizationId);
       if (!(await isLocalAuthAvailable())) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Appliquez la migration locale avant de créer des comptes." });
       const email = input.email.trim();
-      let result: "created" | "forbidden" | "organization_not_found" | "email_exists";
+      let result: "created" | "forbidden" | "organization_not_found" | "email_exists" | "invalid_role";
       try {
         result = await createLocalAccountForOrganization(ctx.user.openId, input.organizationId, {
           name: input.name,
@@ -147,7 +191,74 @@ export const appRouter = router({
       if (result === "forbidden") throw new TRPCError({ code: "FORBIDDEN", message: "Seul le propriétaire peut créer un compte membre." });
       if (result === "organization_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Établissement introuvable." });
       if (result === "email_exists") throw new TRPCError({ code: "CONFLICT", message: "Un compte NEXORA utilise déjà cette adresse e-mail." });
+      if (result === "invalid_role") throw new TRPCError({ code: "BAD_REQUEST", message: "Ce rôle n’existe pas dans cet établissement." });
       return { success: true } as const;
+    }),
+  }),
+  platform: router({
+    organizations: platformAdminProcedure.query(() => listPlatformOrganizations()),
+    roles: router({
+      list: platformAdminProcedure.input(orgInput).query(({ input }) => listOrganizationRoles(input.organizationId)),
+      create: platformAdminProcedure.input(orgInput.extend({
+        name: z.string().trim().min(2).max(80), permissions: rolePermissionsInput,
+      })).mutation(async ({ input }) => {
+        try {
+          const result = await createOrganizationRole(input.organizationId, input.name, input.permissions);
+          if (result.status === "organization_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Magasin introuvable." });
+          return { success: true, roleKey: result.roleKey } as const;
+        } catch (error) {
+          if (isDuplicateEntry(error)) throw new TRPCError({ code: "CONFLICT", message: "Un rôle porte déjà ce nom dans ce magasin." });
+          throw error;
+        }
+      }),
+      update: platformAdminProcedure.input(orgInput.extend({
+        role: roleKeyInput, name: z.string().trim().min(2).max(80), permissions: rolePermissionsInput,
+      })).mutation(async ({ input }) => {
+        try {
+          const result = await updateOrganizationRole(input.organizationId, input.role, input.name, input.permissions);
+          if (result === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Rôle introuvable dans ce magasin." });
+          return { success: true } as const;
+        } catch (error) {
+          if (isDuplicateEntry(error)) throw new TRPCError({ code: "CONFLICT", message: "Un rôle porte déjà ce nom dans ce magasin." });
+          throw error;
+        }
+      }),
+      delete: platformAdminProcedure.input(orgInput.extend({ role: roleKeyInput })).mutation(async ({ input }) => {
+        const result = await deleteOrganizationRole(input.organizationId, input.role);
+        if (result === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Rôle introuvable dans ce magasin." });
+        if (result === "in_use") throw new TRPCError({ code: "CONFLICT", message: "Ce rôle est encore attribué. Réaffectez d’abord ses membres." });
+        return { success: true } as const;
+      }),
+    }),
+    categories: router({
+      list: platformAdminProcedure.input(orgInput).query(({ input }) => listOrganizationCategories(input.organizationId)),
+      create: platformAdminProcedure.input(orgInput.extend({ name: z.string().trim().min(1).max(100) })).mutation(async ({ input }) => {
+        try {
+          const result = await createOrganizationCategory(input.organizationId, input.name);
+          if (result.status === "organization_not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Magasin introuvable." });
+          return { success: true, id: result.id } as const;
+        } catch (error) {
+          if (isDuplicateEntry(error)) throw new TRPCError({ code: "CONFLICT", message: "Cette catégorie existe déjà dans ce magasin." });
+          throw error;
+        }
+      }),
+      rename: platformAdminProcedure.input(orgInput.extend({ categoryId: z.number().int().positive(), name: z.string().trim().min(1).max(100) }))
+        .mutation(async ({ input }) => {
+          try {
+            const result = await renameOrganizationCategory(input.organizationId, input.categoryId, input.name);
+            if (result === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Catégorie introuvable dans ce magasin." });
+            return { success: true } as const;
+          } catch (error) {
+            if (isDuplicateEntry(error)) throw new TRPCError({ code: "CONFLICT", message: "Cette catégorie existe déjà dans ce magasin." });
+            throw error;
+          }
+        }),
+      delete: platformAdminProcedure.input(orgInput.extend({ categoryId: z.number().int().positive() })).mutation(async ({ input }) => {
+        const result = await deleteOrganizationCategory(input.organizationId, input.categoryId);
+        if (result === "not_found") throw new TRPCError({ code: "NOT_FOUND", message: "Catégorie introuvable dans ce magasin." });
+        if (result === "in_use") throw new TRPCError({ code: "CONFLICT", message: "Cette catégorie est encore utilisée par un produit." });
+        return { success: true } as const;
+      }),
     }),
   }),
   dashboard: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
@@ -173,7 +284,14 @@ export const appRouter = router({
     list: protectedProcedure.input(orgInput.extend({ search: z.string().max(120).optional() })).query(async ({ ctx, input }) => {
       const access = await assertPermission(ctx.user.openId, input.organizationId, "products:read");
       const rows = await listProducts(input.organizationId, input.search ?? "");
-      return canReadProductCost(access.role) ? rows : rows.map(({ cost: _cost, ...product }) => ({ ...product, cost: null }));
+      return canReadProductCost(access.role, access.permissions) ? rows : rows.map(({ cost: _cost, ...product }) => ({ ...product, cost: null }));
+    }),
+    categories: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
+      const access = await getOrganizationAccess(ctx.user.openId, input.organizationId);
+      const canUseProductCategories = access && (["products:read", "products:create", "products:update"] as Permission[])
+        .some(permission => hasPermission(access.role, permission, access.permissions));
+      if (!canUseProductCategories) throw new TRPCError({ code: "FORBIDDEN", message: "Votre rôle ne permet pas d’utiliser les catégories de produits." });
+      return listOrganizationCategories(input.organizationId);
     }),
     save: protectedProcedure.input(orgInput.extend({
       id: z.number().int().positive().optional(), name: z.string().trim().min(1).max(180),
@@ -183,7 +301,12 @@ export const appRouter = router({
     })).mutation(async ({ ctx, input }) => {
       await assertPermission(ctx.user.openId, input.organizationId, input.id ? "products:update" : "products:create");
       const { organizationId, ...values } = input;
-      return saveProduct(organizationId, ctx.user.openId, values);
+      const normalizedValues = { ...values, category: values.category?.trim() || undefined };
+      try { return await saveProduct(organizationId, ctx.user.openId, normalizedValues); }
+      catch (error) {
+        if (error instanceof Error && error.message.includes("catégorie")) throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+        throw error;
+      }
     }),
   }),
   expenses: router({
@@ -224,7 +347,7 @@ export const appRouter = router({
   lab: router({
     workspace: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
       const access = await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
-      return listLabWorkspace(input.organizationId, hasPermission(access.role, "lab:results:manage"));
+      return listLabWorkspace(input.organizationId, hasPermission(access.role, "lab:results:manage", access.permissions));
     }),
     createPatient: protectedProcedure.input(orgInput.extend({
       fullName: z.string().trim().min(1).max(160), phone: z.string().trim().max(40).optional(),
@@ -282,7 +405,7 @@ export const appRouter = router({
   clinic: router({
     workspace: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
       const access = await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
-      return listClinicWorkspace(input.organizationId, hasPermission(access.role, "clinic:consultations:manage"));
+      return listClinicWorkspace(input.organizationId, hasPermission(access.role, "clinic:consultations:manage", access.permissions));
     }),
     clinicalRecords: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:history:read");

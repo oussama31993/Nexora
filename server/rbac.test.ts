@@ -16,6 +16,16 @@ const dbMocks = vi.hoisted(() => ({
   createOrganization: vi.fn(),
   createSale: vi.fn(),
   addExistingUserToOrganization: vi.fn(),
+  updateMemberRole: vi.fn(),
+  listPlatformOrganizations: vi.fn(),
+  listOrganizationRoles: vi.fn(),
+  createOrganizationRole: vi.fn(),
+  updateOrganizationRole: vi.fn(),
+  deleteOrganizationRole: vi.fn(),
+  listOrganizationCategories: vi.fn(),
+  createOrganizationCategory: vi.fn(),
+  renameOrganizationCategory: vi.fn(),
+  deleteOrganizationCategory: vi.fn(),
   getLocalCredentialByEmail: vi.fn(),
   recordLocalLoginFailure: vi.fn(),
   recordLocalLoginSuccess: vi.fn(),
@@ -46,10 +56,10 @@ vi.mock("./_core/passwords", () => ({
 import { appRouter } from "./routers";
 
 const org = { id: 7, lowStockThreshold: 5, activity: "medical-lab" };
-function caller(role: string, accessible = true, organization = org) {
-  dbMocks.getOrganizationAccess.mockResolvedValue(accessible ? { organization, role } : null);
+function caller(role: string, accessible = true, organization = org, permissions?: string[], userRole = "user") {
+  dbMocks.getOrganizationAccess.mockResolvedValue(accessible ? { organization, role, permissions } : null);
   return appRouter.createCaller({
-    user: { openId: "member-1", role: "user" } as never,
+    user: { openId: "member-1", role: userRole } as never,
     req: {} as never,
     res: {} as never,
   });
@@ -66,6 +76,14 @@ describe("NEXORA RBAC server enforcement", () => {
     await expect(caller("cashier").customers.save(customer)).resolves.toEqual({ id: 1 });
     await expect(caller("cashier").customers.save({ ...customer, id: 1 })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(dbMocks.saveCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it("trims category names before passing product writes to persistence", async () => {
+    dbMocks.saveProduct.mockResolvedValue({ id: 1 });
+    await caller("owner").products.save({ ...product, category: "  Pharmacie  " });
+    expect(dbMocks.saveProduct).toHaveBeenCalledWith(7, "member-1", expect.objectContaining({ category: "Pharmacie" }));
+    await caller("owner").products.save({ ...product, category: "   " });
+    expect(dbMocks.saveProduct).toHaveBeenLastCalledWith(7, "member-1", expect.objectContaining({ category: undefined }));
   });
 
   it("redacts purchase cost for cashier and viewer at the server boundary", async () => {
@@ -119,11 +137,67 @@ describe("NEXORA RBAC server enforcement", () => {
     await expect(caller("unrecognized-role").products.list(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
+  it("allows only the global users.role=admin account to manage per-store definitions", async () => {
+    const admin = caller("viewer", true, org, undefined, "admin");
+    dbMocks.listPlatformOrganizations.mockResolvedValue([{ id: 7, name: "Magasin A", activity: "retail" }]);
+    dbMocks.listOrganizationRoles.mockResolvedValue([{ roleKey: "manager", name: "Responsable", permissions: ["dashboard:read"] }]);
+    dbMocks.listOrganizationCategories.mockResolvedValue([{ id: 1, name: "Épicerie" }]);
+    dbMocks.createOrganizationRole.mockResolvedValue({ status: "created", roleKey: "custom_new" });
+    dbMocks.updateOrganizationRole.mockResolvedValue("updated");
+    dbMocks.deleteOrganizationRole.mockResolvedValue("deleted");
+    dbMocks.createOrganizationCategory.mockResolvedValue({ status: "created", id: 2 });
+    dbMocks.renameOrganizationCategory.mockResolvedValue("updated");
+    dbMocks.deleteOrganizationCategory.mockResolvedValue("deleted");
+
+    await expect(admin.platform.organizations()).resolves.toHaveLength(1);
+    await expect(admin.platform.roles.list(input)).resolves.toHaveLength(1);
+    await expect(admin.platform.categories.list(input)).resolves.toHaveLength(1);
+    await expect(admin.platform.roles.create({ ...input, name: "Pharmacien", permissions: ["products:read", "products:create"] })).resolves.toEqual({ success: true, roleKey: "custom_new" });
+    await expect(admin.platform.roles.update({ ...input, role: "manager", name: "Responsable magasin", permissions: ["dashboard:read"] })).resolves.toEqual({ success: true });
+    await expect(admin.platform.roles.delete({ ...input, role: "manager" })).resolves.toEqual({ success: true });
+    await expect(admin.platform.categories.create({ ...input, name: "Matériel médical" })).resolves.toEqual({ success: true, id: 2 });
+    await expect(admin.platform.categories.rename({ ...input, categoryId: 1, name: "Épicerie fine" })).resolves.toEqual({ success: true });
+    await expect(admin.platform.categories.delete({ ...input, categoryId: 1 })).resolves.toEqual({ success: true });
+
+    await expect(caller("owner").platform.roles.create({ ...input, name: "Illégal", permissions: [] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner").platform.categories.delete({ ...input, categoryId: 1 })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("viewer", false).workspace.members(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(dbMocks.createOrganizationRole).toHaveBeenCalledTimes(1);
+    expect(dbMocks.createOrganizationCategory).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets only a store owner assign a role in that same store and protects the owner role", async () => {
+    dbMocks.updateMemberRole.mockResolvedValue("updated");
+    const payload = { ...input, membershipId: 15, role: "custom_pharmacist" };
+    await expect(caller("owner").workspace.updateMemberRole(payload)).resolves.toEqual({ success: true });
+    expect(dbMocks.updateMemberRole).toHaveBeenCalledWith("member-1", 7, 15, "custom_pharmacist");
+    await expect(caller("manager").workspace.updateMemberRole(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner", false).workspace.updateMemberRole(payload)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("owner").workspace.updateMemberRole({ ...payload, role: "owner" as never })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(dbMocks.updateMemberRole).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses custom permissions for each store and fails closed when a permission is absent", async () => {
+    dbMocks.saveProduct.mockResolvedValue({ id: 4 });
+    const custom = caller("stock_clerk", true, org, ["products:read", "products:create"]);
+    await expect(custom.products.save(product)).resolves.toEqual({ id: 4 });
+    await expect(custom.sales.create({ ...input, paymentMethod: "cash", items: [{ productId: 1, quantity: "1" }] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("stock_clerk", true, org, []).products.save(product)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(caller("stock_clerk", false, { ...org, id: 8 }, ["products:create"]).products.save(product)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(dbMocks.saveProduct).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects custom roles attempting to receive the owner-only add-member permission", async () => {
+    const admin = caller("viewer", true, org, undefined, "admin");
+    await expect(admin.platform.roles.create({ ...input, name: "Gestionnaire", permissions: ["team:add"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(dbMocks.createOrganizationRole).not.toHaveBeenCalled();
+  });
+
   it("allows only the owner to attach an existing NEXORA account and reports membership conflicts", async () => {
     const payload = { ...input, email: "personne@example.com", role: "manager" as const };
     dbMocks.addExistingUserToOrganization.mockResolvedValue({ status: "added" });
     await expect(caller("owner").workspace.addMember(payload)).resolves.toEqual({ success: true });
-    expect(dbMocks.addExistingUserToOrganization).toHaveBeenCalledWith(7, "personne@example.com", "manager");
+    expect(dbMocks.addExistingUserToOrganization).toHaveBeenCalledWith("member-1", 7, "personne@example.com", "manager");
 
     dbMocks.addExistingUserToOrganization.mockResolvedValue({ status: "not_found" });
     await expect(caller("owner").workspace.addMember(payload)).rejects.toMatchObject({ code: "NOT_FOUND" });

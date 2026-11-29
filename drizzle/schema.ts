@@ -39,9 +39,33 @@ export const memberships = mysqlTable("memberships", {
   id: int("id").autoincrement().primaryKey(),
   organizationId: int("organizationId").notNull(),
   userOpenId: varchar("userOpenId", { length: 64 }).notNull(),
-  role: mysqlEnum("role", ["owner", "manager", "cashier", "viewer"]).default("owner").notNull(),
+  role: varchar("role", { length: 64 }).default("owner").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
+
+export const organizationRoles = mysqlTable("organization_roles", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  roleKey: varchar("roleKey", { length: 64 }).notNull(),
+  name: varchar("name", { length: 80 }).notNull(),
+  permissions: mediumtext("permissions").notNull(),
+  isSystem: boolean("isSystem").default(false).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, table => [
+  uniqueIndex("org_roles_org_key_unique").on(table.organizationId, table.roleKey),
+  uniqueIndex("org_roles_org_name_unique").on(table.organizationId, table.name),
+]);
+
+export const organizationCategories = mysqlTable("organization_categories", {
+  id: int("id").autoincrement().primaryKey(),
+  organizationId: int("organizationId").notNull(),
+  name: varchar("name", { length: 100 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, table => [
+  uniqueIndex("org_categories_org_name_unique").on(table.organizationId, table.name),
+]);
 
 export const customers = mysqlTable("customers", {
   id: int("id").autoincrement().primaryKey(),
