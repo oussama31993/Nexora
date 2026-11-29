@@ -50,7 +50,7 @@ export async function createClinicAppointment(organizationId: number, userOpenId
   if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
     const patients = await tx.select().from(clinicPatients).where(and(eq(clinicPatients.id, input.patientId), eq(clinicPatients.organizationId, organizationId))).limit(1);
-    if (!patients[0]) throw new Error("Patient introuvable dans ce cabinet.");
+    if (!patients[0]) throw new UserFacingError("Patient introuvable dans ce cabinet.");
     const inserted = await tx.insert(clinicAppointments).values({
       organizationId, patientId: input.patientId, appointmentNumber: `TMP-${randomUUID()}`,
       practitioner: input.practitioner || null, appointmentType: input.appointmentType,
@@ -77,8 +77,8 @@ export async function updateClinicAppointment(organizationId: number, appointmen
   return db.transaction(async tx => {
     const rows = await tx.select().from(clinicAppointments).where(and(eq(clinicAppointments.id, appointmentId), eq(clinicAppointments.organizationId, organizationId))).limit(1).for("update");
     const appointment = rows[0];
-    if (!appointment) throw new Error("Rendez-vous introuvable dans ce cabinet.");
-    if (!appointmentTransitions[appointment.status]?.includes(status)) throw new Error("Cette transition de rendez-vous n’est pas autorisée.");
+    if (!appointment) throw new UserFacingError("Rendez-vous introuvable dans ce cabinet.");
+    if (!appointmentTransitions[appointment.status]?.includes(status)) throw new UserFacingError("Cette transition de rendez-vous n’est pas autorisée.");
     await tx.update(clinicAppointments).set({ status }).where(and(eq(clinicAppointments.id, appointmentId), eq(clinicAppointments.organizationId, organizationId)));
     return { success: true };
   });
@@ -89,12 +89,12 @@ export async function createClinicConsultation(organizationId: number, userOpenI
   if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
     const patients = await tx.select().from(clinicPatients).where(and(eq(clinicPatients.id, input.patientId), eq(clinicPatients.organizationId, organizationId))).limit(1);
-    if (!patients[0]) throw new Error("Patient introuvable dans ce cabinet.");
+    if (!patients[0]) throw new UserFacingError("Patient introuvable dans ce cabinet.");
     if (input.appointmentId) {
       const appointments = await tx.select().from(clinicAppointments).where(and(
         eq(clinicAppointments.id, input.appointmentId), eq(clinicAppointments.organizationId, organizationId), eq(clinicAppointments.patientId, input.patientId),
       )).limit(1);
-      if (!appointments[0]) throw new Error("Le rendez-vous ne correspond pas à ce patient et à ce cabinet.");
+      if (!appointments[0]) throw new UserFacingError("Le rendez-vous ne correspond pas à ce patient et à ce cabinet.");
     }
     const inserted = await tx.insert(clinicConsultations).values({
       organizationId, patientId: input.patientId, appointmentId: input.appointmentId ?? null,
@@ -106,6 +106,7 @@ export async function createClinicConsultation(organizationId: number, userOpenI
 
 
 import { clinicLabRequests, clinicPrescriptionHistory, clinicPrescriptionItems, clinicPrescriptions } from "../drizzle/schema";
+import { UserFacingError } from "./_core/userError";
 
 export type PrescriptionLineInput = {
   medicineCode?: string;
@@ -142,7 +143,7 @@ export async function createClinicPrescription(organizationId: number, userId: s
   if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
     const patient = (await tx.select().from(clinicPatients).where(and(eq(clinicPatients.id, input.patientId), eq(clinicPatients.organizationId, organizationId))).limit(1))[0];
-    if (!patient) throw new Error("Patient introuvable dans cet établissement.");
+    if (!patient) throw new UserFacingError("Patient introuvable dans cet établissement.");
     const inserted = await tx.insert(clinicPrescriptions).values({ organizationId, patientId: input.patientId, practitioner: input.practitioner || null, notes: input.notes || null, createdBy: userId, updatedBy: userId });
     const id = Number(inserted[0].insertId);
     await tx.insert(clinicPrescriptionItems).values(input.items.map(item => ({ organizationId, prescriptionId: id, medicineCode: item.medicineCode || null, medicineLabel: item.medicineLabel, dosage: item.dosage || null, route: item.route || null, frequency: item.frequency || null, duration: item.duration || null, instructions: item.instructions || null })));
@@ -155,7 +156,7 @@ export async function updateClinicPrescription(organizationId: number, prescript
   if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
     const old = (await tx.select().from(clinicPrescriptions).where(and(eq(clinicPrescriptions.id, prescriptionId), eq(clinicPrescriptions.organizationId, organizationId))).limit(1).for("update"))[0];
-    if (!old) throw new Error("Ordonnance introuvable dans cet établissement.");
+    if (!old) throw new UserFacingError("Ordonnance introuvable dans cet établissement.");
     const oldItems = await tx.select().from(clinicPrescriptionItems).where(and(eq(clinicPrescriptionItems.prescriptionId, prescriptionId), eq(clinicPrescriptionItems.organizationId, organizationId)));
     await tx.insert(clinicPrescriptionHistory).values({ organizationId, prescriptionId, changedBy: userId, snapshot: JSON.stringify({ prescription: old, items: oldItems }) });
     await tx.update(clinicPrescriptions).set({ practitioner: input.practitioner || null, notes: input.notes || null, updatedBy: userId, updatedAt: new Date() }).where(and(eq(clinicPrescriptions.id, prescriptionId), eq(clinicPrescriptions.organizationId, organizationId)));
@@ -170,7 +171,7 @@ export async function createClinicLabRequests(organizationId: number, userId: st
   if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
     const patient = (await tx.select().from(clinicPatients).where(and(eq(clinicPatients.id, input.patientId), eq(clinicPatients.organizationId, organizationId))).limit(1))[0];
-    if (!patient) throw new Error("Patient introuvable dans cet établissement.");
+    if (!patient) throw new UserFacingError("Patient introuvable dans cet établissement.");
     await tx.insert(clinicLabRequests).values(input.analyses.map(analysisName => ({ organizationId, patientId: input.patientId, practitioner: input.practitioner || null, analysisName, instructions: input.instructions || null, createdBy: userId })));
     return { success: true, count: input.analyses.length };
   });
