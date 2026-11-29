@@ -1,4 +1,5 @@
-import { AXIOS_TIMEOUT_MS, COOKIE_NAME, ONE_YEAR_MS, decodeOAuthState } from "@shared/const";
+import { AXIOS_TIMEOUT_MS, COOKIE_NAME, SESSION_MS, decodeOAuthState } from "@shared/const";
+import { randomUUID } from "node:crypto";
 import { ForbiddenError } from "@shared/_core/errors";
 import axios, { type AxiosInstance } from "axios";
 import { parse as parseCookieHeader } from "cookie";
@@ -183,7 +184,7 @@ class SDKServer {
     options: { expiresInMs?: number } = {}
   ): Promise<string> {
     const issuedAt = Date.now();
-    const expiresInMs = options.expiresInMs ?? ONE_YEAR_MS;
+    const expiresInMs = options.expiresInMs ?? SESSION_MS;
     const expirationSeconds = Math.floor((issuedAt + expiresInMs) / 1000);
     const secretKey = this.getSessionSecret();
 
@@ -193,6 +194,7 @@ class SDKServer {
       name: payload.name,
     })
       .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setJti(randomUUID())
       .setIssuedAt(Math.floor(issuedAt / 1000))
       .setExpirationTime(expirationSeconds)
       .sign(secretKey);
@@ -200,7 +202,7 @@ class SDKServer {
 
   async verifySession(
     cookieValue: string | undefined | null
-  ): Promise<{ openId: string; appId: string; name: string } | null> {
+  ): Promise<{ openId: string; appId: string; name: string; jti?: string; iat?: number; exp?: number } | null> {
     if (!cookieValue) {
       console.warn("[Auth] Missing session cookie");
       return null;
@@ -226,6 +228,9 @@ class SDKServer {
         openId,
         appId,
         name,
+        jti: typeof payload.jti === "string" ? payload.jti : undefined,
+        iat: typeof payload.iat === "number" ? payload.iat : undefined,
+        exp: typeof payload.exp === "number" ? payload.exp : undefined,
       };
     } catch (error) {
       console.warn("[Auth] Session verification failed", String(error));
@@ -292,6 +297,11 @@ class SDKServer {
       return buildCronUser(userInfo);
     }
 
+    // Logout revokes the token server-side. Platform-issued tokens without a `jti` are not affected.
+    if (session.jti && await db.isSessionRevoked(session.jti)) {
+      throw ForbiddenError("Session revoked");
+    }
+
     const sessionUserId = session.openId;
     const signedInAt = new Date();
     let user = await db.getUserByOpenId(sessionUserId);
@@ -326,6 +336,11 @@ class SDKServer {
     const localCredential = user.loginMethod === "local"
       ? await db.getLocalCredentialStatus(user.openId)
       : undefined;
+    // A password change invalidates every session issued before it (compared in whole seconds).
+    if (localCredential?.passwordChangedAt && session.iat !== undefined
+      && session.iat < Math.floor(localCredential.passwordChangedAt.getTime() / 1000)) {
+      throw ForbiddenError("Session expired after password change");
+    }
     return { ...user, mustChangePassword: localCredential?.mustChangePassword ?? false };
   }
 }
