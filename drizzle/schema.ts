@@ -1,4 +1,4 @@
-import { boolean, decimal, int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, decimal, index, int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -19,8 +19,16 @@ export const localCredentials = mysqlTable("local_credentials", {
   failedAttempts: int("failedAttempts").default(0).notNull(),
   lockedUntil: timestamp("lockedUntil"),
   mustChangePassword: boolean("mustChangePassword").default(true).notNull(),
+  passwordChangedAt: timestamp("passwordChangedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
+
+export const revokedSessions = mysqlTable("revoked_sessions", {
+  jti: varchar("jti", { length: 64 }).primaryKey(),
+  userOpenId: varchar("userOpenId", { length: 64 }).notNull(),
+  expiresAt: timestamp("expiresAt").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [index("revoked_sessions_expires_idx").on(table.expiresAt)]);
 
 export const organizations = mysqlTable("organizations", {
   id: int("id").autoincrement().primaryKey(),
