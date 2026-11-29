@@ -77,17 +77,15 @@ const rolePermissionsInput = z.array(z.enum(permissionKeys)).max(permissionKeys.
   .refine(values => !values.includes("team:add"), "La permission d’ajout d’un membre est réservée à l’owner du magasin.");
 const localSessionMs = 12 * 60 * 60 * 1000;
 
-/** Revokes the session token carried by the request cookie. Never throws: callers must still finish their own work. */
-async function revokeRequestSession(req: { headers?: { cookie?: string } } | undefined) {
-  const token = parseCookieHeader(req?.headers?.cookie ?? "")[COOKIE_NAME];
+/** Revoke the same credential source that authenticateRequest accepted. */
+async function revokeRequestSession(req: { headers?: { cookie?: string; authorization?: string } } | undefined) {
+  const cookieToken = parseCookieHeader(req?.headers?.cookie ?? "")[COOKIE_NAME];
+  const authorization = req?.headers?.authorization;
+  const bearerToken = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
+  const token = cookieToken || bearerToken;
   if (!token) return;
-  try {
-    const session = await sdk.verifySession(token);
-    if (session?.jti && session.exp) await revokeSession(session.jti, session.openId, new Date(session.exp * 1000));
-  } catch (error) {
-    // The token still expires on its own.
-    console.error("[Auth] Could not revoke session:", error instanceof Error ? error.message : error);
-  }
+  const session = await sdk.verifySession(token);
+  if (session?.jti && session.exp) await revokeSession(session.jti, session.openId, new Date(session.exp * 1000));
 }
 
 export const appRouter = router({
@@ -112,7 +110,7 @@ export const appRouter = router({
         }
         const user = await recordLocalLoginSuccess(found.user.openId);
         if (!user) throw new TRPCError({ code: "UNAUTHORIZED", message: "E-mail ou mot de passe incorrect." });
-        const token = await sdk.createSessionToken(user.openId, { name: user.name ?? "", expiresInMs: localSessionMs });
+        const token = await sdk.createSessionToken(user.openId, { name: user.name ?? "", expiresInMs: localSessionMs, sessionVersion: found.credential.sessionVersion });
         ctx.res.cookie(COOKIE_NAME, token, { ...getSessionCookieOptions(ctx.req), maxAge: localSessionMs });
         return { success: true } as const;
       }),
@@ -122,19 +120,22 @@ export const appRouter = router({
         if (!ctx.user || !ctx.user.mustChangePassword) {
           throw new TRPCError({ code: "FORBIDDEN", message: "Aucun changement initial de mot de passe n’est requis." });
         }
-        const updated = await updateInitialLocalPassword(ctx.user.openId, await hashPassword(input.password));
-        if (!updated) throw new TRPCError({ code: "FORBIDDEN", message: "Compte local introuvable." });
-        // The provisional-password session is revoked explicitly (the timestamp check alone cannot separate
-        // two events inside the same second), then a fresh session is handed back to this browser.
-        await revokeRequestSession(ctx.req);
-        const token = await sdk.createSessionToken(ctx.user.openId, { name: ctx.user.name ?? "", expiresInMs: localSessionMs });
+        const sessionVersion = await updateInitialLocalPassword(ctx.user.openId, await hashPassword(input.password));
+        if (sessionVersion === null) throw new TRPCError({ code: "FORBIDDEN", message: "Compte local introuvable." });
+        // Incrementing the database version invalidates every other device, including tokens issued in the same second.
+        const token = await sdk.createSessionToken(ctx.user.openId, { name: ctx.user.name ?? "", expiresInMs: localSessionMs, sessionVersion });
         ctx.res.cookie(COOKIE_NAME, token, { ...getSessionCookieOptions(ctx.req), maxAge: localSessionMs });
         return { success: true } as const;
       }),
     logout: publicProcedure.mutation(async ({ ctx }) => {
-      await revokeRequestSession(ctx.req);
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+      try {
+        await revokeRequestSession(ctx.req);
+      } catch (error) {
+        console.error("[Auth] Could not revoke session:", error instanceof Error ? error.message : error);
+        throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "La session n’a pas pu être révoquée. Réessayez." });
+      }
       return { success: true } as const;
     }),
   }),

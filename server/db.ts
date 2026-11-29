@@ -88,7 +88,7 @@ export async function getLocalCredentialByEmail(emailNormalized: string) {
 export async function getLocalCredentialStatus(userOpenId: string) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  const rows = await db.select({ mustChangePassword: localCredentials.mustChangePassword, passwordChangedAt: localCredentials.passwordChangedAt })
+  const rows = await db.select({ mustChangePassword: localCredentials.mustChangePassword, passwordChangedAt: localCredentials.passwordChangedAt, sessionVersion: localCredentials.sessionVersion })
     .from(localCredentials).where(eq(localCredentials.userOpenId, userOpenId)).limit(1);
   return rows[0];
 }
@@ -119,18 +119,25 @@ export async function recordLocalLoginSuccess(userOpenId: string) {
   return getUserByOpenId(userOpenId);
 }
 
-export async function updateInitialLocalPassword(userOpenId: string, passwordHash: string) {
+export async function updateInitialLocalPassword(userOpenId: string, passwordHash: string): Promise<number | null> {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  const result = await db.update(localCredentials).set({
-    passwordHash,
-    mustChangePassword: false,
-    failedAttempts: 0,
-    lockedUntil: null,
-    // Whole seconds on purpose: MySQL TIMESTAMP(0) would round a fractional value up and could reject the fresh session.
-    passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000),
-  }).where(eq(localCredentials.userOpenId, userOpenId));
-  return Number(result[0].affectedRows) === 1;
+  return db.transaction(async tx => {
+    const rows = await tx.select({ sessionVersion: localCredentials.sessionVersion }).from(localCredentials)
+      .where(eq(localCredentials.userOpenId, userOpenId)).limit(1).for("update");
+    if (!rows.length) return null;
+    const sessionVersion = rows[0].sessionVersion + 1;
+    await tx.update(localCredentials).set({
+      passwordHash,
+      mustChangePassword: false,
+      failedAttempts: 0,
+      lockedUntil: null,
+      // Session versions, not second-resolution timestamps, invalidate parallel logins.
+      passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000),
+      sessionVersion,
+    }).where(eq(localCredentials.userOpenId, userOpenId));
+    return sessionVersion;
+  });
 }
 
 export async function createLocalAccountForOrganization(

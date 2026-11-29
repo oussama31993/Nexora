@@ -24,4 +24,11 @@ describe("signed sessions", () => {
     const session = await sdk.verifySession(await sdk.createSessionToken("user-b", { expiresInMs: 12 * 60 * 60 * 1000 }));
     expect(((session?.exp ?? 0) - (session?.iat ?? 0))).toBe(12 * 60 * 60);
   });
+
+  it("carries the local session version used to invalidate parallel logins", async () => {
+    vi.stubEnv("MANUS_PROJECT_ID", "project-test");
+    vi.stubEnv("MANUS_JWT_SECRET", "unit-test-signing-key-never-deployed");
+    const session = await sdk.verifySession(await sdk.createSessionToken("local-user", { sessionVersion: 3 }));
+    expect(session?.sessionVersion).toBe(3);
+  });
 });

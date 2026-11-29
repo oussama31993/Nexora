@@ -20,6 +20,7 @@ export const localCredentials = mysqlTable("local_credentials", {
   lockedUntil: timestamp("lockedUntil"),
   mustChangePassword: boolean("mustChangePassword").default(true).notNull(),
   passwordChangedAt: timestamp("passwordChangedAt"),
+  sessionVersion: int("sessionVersion").default(0).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
@@ -123,7 +124,7 @@ export const sales = mysqlTable("sales", {
   status: mysqlEnum("status", ["paid", "pending", "cancelled"]).default("paid").notNull(),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [uniqueIndex("sales_org_invoice_unique").on(table.organizationId, table.invoiceNumber)]);
 
 export const saleItems = mysqlTable("sale_items", {
   id: int("id").autoincrement().primaryKey(),
