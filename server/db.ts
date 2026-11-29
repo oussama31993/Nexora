@@ -2,10 +2,12 @@ import { and, desc, eq, gte, like, lt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { randomBytes } from "node:crypto";
 import {
-  customers, expenses, localCredentials, memberships, organizations, products, saleItems, sales, stockMovements,
+  customers, expenses, localCredentials, memberships, organizations, products, revokedSessions, saleItems, sales, stockMovements,
   type InsertUser, users,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
+import { formatCents, formatMilli, formatInvoiceNumber, invoicePrefix, lineTotalCents, toCents, toMilli } from "./_core/money";
+import { UserFacingError, isMissingTableError } from "./_core/userError";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 export async function getDb() {
@@ -64,7 +66,7 @@ export async function getLocalCredentialByEmail(emailNormalized: string) {
 export async function getLocalCredentialStatus(userOpenId: string) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  const rows = await db.select({ mustChangePassword: localCredentials.mustChangePassword })
+  const rows = await db.select({ mustChangePassword: localCredentials.mustChangePassword, passwordChangedAt: localCredentials.passwordChangedAt })
     .from(localCredentials).where(eq(localCredentials.userOpenId, userOpenId)).limit(1);
   return rows[0];
 }
@@ -103,6 +105,8 @@ export async function updateInitialLocalPassword(userOpenId: string, passwordHas
     mustChangePassword: false,
     failedAttempts: 0,
     lockedUntil: null,
+    // Whole seconds on purpose: MySQL TIMESTAMP(0) would round a fractional value up and could reject the fresh session.
+    passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000),
   }).where(eq(localCredentials.userOpenId, userOpenId));
   return Number(result[0].affectedRows) === 1;
 }
@@ -229,43 +233,59 @@ export async function createExpense(organizationId: number, userOpenId: string, 
 export async function createSale(organizationId: number, userOpenId: string, input: { customerId?: number; paymentMethod: "cash" | "card" | "transfer" | "credit"; items: { productId: number; quantity: string }[] }) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
-    const requested = new Map<number, number>();
+    // Serialize sales per organization: invoice numbers are strictly sequential and never collide.
+    const lockedOrganization = await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).limit(1).for("update");
+    if (!lockedOrganization.length) throw new UserFacingError("Établissement introuvable");
+
+    const requested = new Map<number, bigint>();
     for (const item of input.items) {
-      const quantity = Number(item.quantity);
-      if (!Number.isFinite(quantity) || quantity <= 0) throw new Error("Quantité invalide");
-      requested.set(item.productId, (requested.get(item.productId) ?? 0) + quantity);
+      let quantity: bigint;
+      try { quantity = toMilli(item.quantity); } catch { throw new UserFacingError("Quantité invalide"); }
+      if (quantity <= 0n) throw new UserFacingError("Quantité invalide");
+      requested.set(item.productId, (requested.get(item.productId) ?? 0n) + quantity);
     }
-    const selected = [] as { product: typeof products.$inferSelect; quantity: number }[];
-    for (const [productId, quantity] of requested) {
-      const product = (await tx.select().from(products).where(and(eq(products.id, productId), eq(products.organizationId, organizationId), eq(products.active, true))).limit(1))[0];
-      if (!product) throw new Error("Produit introuvable dans cet établissement");
-      if (Number(product.quantity) < quantity) throw new Error(`Stock insuffisant pour ${product.name}`);
-      selected.push({ product, quantity });
+    const selected = [] as { product: typeof products.$inferSelect; quantityMilli: bigint; lineCents: bigint }[];
+    for (const [productId, quantityMilli] of requested) {
+      const product = (await tx.select().from(products).where(and(eq(products.id, productId), eq(products.organizationId, organizationId), eq(products.active, true))).limit(1).for("update"))[0];
+      if (!product) throw new UserFacingError("Produit introuvable dans cet établissement");
+      if (toMilli(product.quantity) < quantityMilli) throw new UserFacingError(`Stock insuffisant pour ${product.name}`);
+      selected.push({ product, quantityMilli, lineCents: lineTotalCents(toCents(product.price), quantityMilli) });
     }
     if (input.customerId) {
       const customer = await tx.select({ id: customers.id }).from(customers).where(and(eq(customers.id, input.customerId), eq(customers.organizationId, organizationId))).limit(1);
-      if (!customer.length) throw new Error("Client introuvable dans cet établissement");
+      if (!customer.length) throw new UserFacingError("Client introuvable dans cet établissement");
     }
-    const total = selected.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
-    const invoiceNumber = `NX-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
-    const inserted = await tx.insert(sales).values({ organizationId, customerId: input.customerId ?? null, invoiceNumber, total: total.toFixed(2), paymentMethod: input.paymentMethod, status: input.paymentMethod === "credit" ? "pending" : "paid", createdBy: userOpenId });
+    const totalCents = selected.reduce((sum, item) => sum + item.lineCents, 0n);
+    if (totalCents > 9_999_999_999_999n) throw new UserFacingError("Montant total trop élevé");
+
+    const year = new Date().getFullYear();
+    const prefix = invoicePrefix(year);
+    const sequenceRow = await tx.select({ maxSequence: sql<string | null>`max(cast(substr(${sales.invoiceNumber}, ${prefix.length + 1}) as unsigned))` })
+      .from(sales).where(and(eq(sales.organizationId, organizationId), like(sales.invoiceNumber, `${prefix}%`)));
+    const invoiceNumber = formatInvoiceNumber(year, Number(sequenceRow[0]?.maxSequence ?? 0) + 1);
+
+    const inserted = await tx.insert(sales).values({ organizationId, customerId: input.customerId ?? null, invoiceNumber, total: formatCents(totalCents), paymentMethod: input.paymentMethod, status: input.paymentMethod === "credit" ? "pending" : "paid", createdBy: userOpenId });
     const saleId = Number(inserted[0].insertId);
     for (const item of selected) {
-      const lineTotal = Number(item.product.price) * item.quantity;
-      await tx.insert(saleItems).values({ saleId, productId: item.product.id, productName: item.product.name, quantity: item.quantity.toFixed(3), unitPrice: item.product.price, lineTotal: lineTotal.toFixed(2) });
-      const stockUpdate = await tx.update(products).set({ quantity: sql`${products.quantity} - ${item.quantity}` }).where(and(eq(products.id, item.product.id), eq(products.organizationId, organizationId), gte(products.quantity, item.quantity.toFixed(3))));
-      if (Number(stockUpdate[0].affectedRows) !== 1) throw new Error(`Stock insuffisant pour ${item.product.name}`);
-      await tx.insert(stockMovements).values({ organizationId, productId: item.product.id, quantityDelta: (-item.quantity).toFixed(3), reason: `Vente ${invoiceNumber}`, createdBy: userOpenId });
+      const quantityText = formatMilli(item.quantityMilli);
+      await tx.insert(saleItems).values({ saleId, productId: item.product.id, productName: item.product.name, quantity: quantityText, unitPrice: item.product.price, lineTotal: formatCents(item.lineCents) });
+      // CAST keeps the subtraction in exact DECIMAL arithmetic instead of DOUBLE.
+      const stockUpdate = await tx.update(products).set({ quantity: sql`${products.quantity} - CAST(${quantityText} AS DECIMAL(13,3))` }).where(and(eq(products.id, item.product.id), eq(products.organizationId, organizationId), gte(products.quantity, quantityText)));
+      if (Number(stockUpdate[0].affectedRows) !== 1) throw new UserFacingError(`Stock insuffisant pour ${item.product.name}`);
+      await tx.insert(stockMovements).values({ organizationId, productId: item.product.id, quantityDelta: formatScaledNegative(item.quantityMilli), reason: `Vente ${invoiceNumber}`, createdBy: userOpenId });
     }
     return (await tx.select().from(sales).where(eq(sales.id, saleId)).limit(1))[0];
   });
 }
+const formatScaledNegative = (milli: bigint) => formatMilli(-milli);
 export async function listSales(organizationId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
   return db.select({ sale: sales, customerName: customers.name }).from(sales).leftJoin(customers, eq(sales.customerId, customers.id)).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.createdAt)).limit(200);
 }
-export async function getSaleItems(saleId: number) {
+export async function getSaleItems(organizationId: number, saleId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
+  const sale = await db.select({ id: sales.id }).from(sales).where(and(eq(sales.id, saleId), eq(sales.organizationId, organizationId))).limit(1);
+  if (!sale.length) return null;
   return db.select().from(saleItems).where(eq(saleItems.saleId, saleId));
 }
 export async function getDashboard(organizationId: number, threshold: number) {
@@ -312,4 +332,25 @@ export async function addExistingUserToOrganization(
     await tx.insert(memberships).values({ organizationId, userOpenId: matches[0].openId, role });
     return { status: "added" };
   });
+}
+
+export async function revokeSession(jti: string, expiresAt: Date) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.insert(revokedSessions).values({ jti, expiresAt }).onDuplicateKeyUpdate({ set: { expiresAt } });
+  // Opportunistic purge: expired tokens are rejected by signature expiry anyway.
+  await db.delete(revokedSessions).where(lt(revokedSessions.expiresAt, new Date()));
+}
+
+export async function isSessionRevoked(jti: string): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  try {
+    const rows = await db.select({ jti: revokedSessions.jti }).from(revokedSessions).where(eq(revokedSessions.jti, jti)).limit(1);
+    return rows.length > 0;
+  } catch (error) {
+    // Deployed before migration 0008: keep serving instead of locking everyone out.
+    if (isMissingTableError(error)) { console.warn("[Auth] revoked_sessions table is missing; apply migration 0008."); return false; }
+    throw error;
+  }
 }
