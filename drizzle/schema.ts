@@ -1,4 +1,4 @@
-import { boolean, decimal, int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, decimal, index, int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -19,6 +19,8 @@ export const localCredentials = mysqlTable("local_credentials", {
   failedAttempts: int("failedAttempts").default(0).notNull(),
   lockedUntil: timestamp("lockedUntil"),
   mustChangePassword: boolean("mustChangePassword").default(true).notNull(),
+  // Sessions issued before this instant (whole seconds) are rejected: set when the password changes.
+  passwordChangedAt: timestamp("passwordChangedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
@@ -37,15 +39,18 @@ export const organizations = mysqlTable("organizations", {
 
 export const memberships = mysqlTable("memberships", {
   id: int("id").autoincrement().primaryKey(),
-  organizationId: int("organizationId").notNull(),
-  userOpenId: varchar("userOpenId", { length: 64 }).notNull(),
+  organizationId: int("organizationId").notNull().references(() => organizations.id),
+  userOpenId: varchar("userOpenId", { length: 64 }).notNull().references(() => users.openId),
   role: mysqlEnum("role", ["owner", "manager", "cashier", "viewer"]).default("owner").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("memberships_user_idx").on(table.userOpenId),
+  index("memberships_org_user_idx").on(table.organizationId, table.userOpenId),
+]);
 
 export const customers = mysqlTable("customers", {
   id: int("id").autoincrement().primaryKey(),
-  organizationId: int("organizationId").notNull(),
+  organizationId: int("organizationId").notNull().references(() => organizations.id),
   name: varchar("name", { length: 160 }).notNull(),
   phone: varchar("phone", { length: 40 }),
   email: varchar("email", { length: 320 }),
@@ -53,11 +58,13 @@ export const customers = mysqlTable("customers", {
   note: text("note"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+}, table => [
+  index("customers_org_name_idx").on(table.organizationId, table.name),
+]);
 
 export const products = mysqlTable("products", {
   id: int("id").autoincrement().primaryKey(),
-  organizationId: int("organizationId").notNull(),
+  organizationId: int("organizationId").notNull().references(() => organizations.id),
   name: varchar("name", { length: 180 }).notNull(),
   sku: varchar("sku", { length: 80 }),
   category: varchar("category", { length: 100 }),
@@ -69,43 +76,55 @@ export const products = mysqlTable("products", {
   active: boolean("active").default(true).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+}, table => [
+  index("products_org_active_idx").on(table.organizationId, table.active),
+  index("products_org_sku_idx").on(table.organizationId, table.sku),
+]);
 
 export const stockMovements = mysqlTable("stock_movements", {
   id: int("id").autoincrement().primaryKey(),
-  organizationId: int("organizationId").notNull(),
-  productId: int("productId").notNull(),
+  organizationId: int("organizationId").notNull().references(() => organizations.id),
+  productId: int("productId").notNull().references(() => products.id),
   quantityDelta: decimal("quantityDelta", { precision: 13, scale: 3 }).notNull(),
   reason: varchar("reason", { length: 120 }).notNull(),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("stock_movements_org_product_idx").on(table.organizationId, table.productId),
+]);
 
 export const sales = mysqlTable("sales", {
   id: int("id").autoincrement().primaryKey(),
-  organizationId: int("organizationId").notNull(),
-  customerId: int("customerId"),
+  organizationId: int("organizationId").notNull().references(() => organizations.id),
+  customerId: int("customerId").references(() => customers.id),
   invoiceNumber: varchar("invoiceNumber", { length: 40 }).notNull(),
   total: decimal("total", { precision: 13, scale: 2 }).notNull(),
   paymentMethod: mysqlEnum("paymentMethod", ["cash", "card", "transfer", "credit"]).default("cash").notNull(),
   status: mysqlEnum("status", ["paid", "pending", "cancelled"]).default("paid").notNull(),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  uniqueIndex("sales_org_invoice_unique").on(table.organizationId, table.invoiceNumber),
+  index("sales_org_created_idx").on(table.organizationId, table.createdAt),
+  index("sales_customer_idx").on(table.customerId),
+]);
 
 export const saleItems = mysqlTable("sale_items", {
   id: int("id").autoincrement().primaryKey(),
-  saleId: int("saleId").notNull(),
-  productId: int("productId").notNull(),
+  saleId: int("saleId").notNull().references(() => sales.id),
+  productId: int("productId").notNull().references(() => products.id),
   productName: varchar("productName", { length: 180 }).notNull(),
   quantity: decimal("quantity", { precision: 13, scale: 3 }).notNull(),
   unitPrice: decimal("unitPrice", { precision: 13, scale: 2 }).notNull(),
   lineTotal: decimal("lineTotal", { precision: 13, scale: 2 }).notNull(),
-});
+}, table => [
+  index("sale_items_sale_idx").on(table.saleId),
+  index("sale_items_product_idx").on(table.productId),
+]);
 
 export const expenses = mysqlTable("expenses", {
   id: int("id").autoincrement().primaryKey(),
-  organizationId: int("organizationId").notNull(),
+  organizationId: int("organizationId").notNull().references(() => organizations.id),
   title: varchar("title", { length: 180 }).notNull(),
   category: varchar("category", { length: 100 }).notNull(),
   amount: decimal("amount", { precision: 13, scale: 2 }).notNull(),
@@ -113,7 +132,9 @@ export const expenses = mysqlTable("expenses", {
   note: text("note"),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("expenses_org_created_idx").on(table.organizationId, table.createdAt),
+]);
 
 export const labPatients = mysqlTable("lab_patients", {
   id: int("id").autoincrement().primaryKey(),
@@ -180,7 +201,10 @@ export const labRequestItems = mysqlTable("lab_request_items", {
   validatedBy: varchar("validatedBy", { length: 64 }),
   validatedAt: timestamp("validatedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("lab_request_items_org_request_idx").on(table.organizationId, table.requestId),
+  index("lab_request_items_org_sample_idx").on(table.organizationId, table.sampleId),
+]);
 
 export const labPayments = mysqlTable("lab_payments", {
   id: int("id").autoincrement().primaryKey(),
@@ -228,7 +252,9 @@ export const clinicConsultations = mysqlTable("clinic_consultations", {
   notes: text("notes").notNull(),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("clinic_consultations_org_patient_idx").on(table.organizationId, table.patientId),
+]);
 
 export const clinicPrescriptions = mysqlTable("clinic_prescriptions", {
   id: int("id").autoincrement().primaryKey(),
@@ -240,7 +266,9 @@ export const clinicPrescriptions = mysqlTable("clinic_prescriptions", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedBy: varchar("updatedBy", { length: 64 }).notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-});
+}, table => [
+  index("clinic_prescriptions_org_patient_idx").on(table.organizationId, table.patientId),
+]);
 
 export const clinicPrescriptionItems = mysqlTable("clinic_prescription_items", {
   id: int("id").autoincrement().primaryKey(),
@@ -253,7 +281,9 @@ export const clinicPrescriptionItems = mysqlTable("clinic_prescription_items", {
   frequency: varchar("frequency", { length: 300 }),
   duration: varchar("duration", { length: 160 }),
   instructions: text("instructions"),
-});
+}, table => [
+  index("clinic_prescription_items_org_rx_idx").on(table.organizationId, table.prescriptionId),
+]);
 
 export const clinicLabRequests = mysqlTable("clinic_lab_requests", {
   id: int("id").autoincrement().primaryKey(),
@@ -265,7 +295,9 @@ export const clinicLabRequests = mysqlTable("clinic_lab_requests", {
   status: mysqlEnum("status", ["requested", "sent", "cancelled"]).default("requested").notNull(),
   createdBy: varchar("createdBy", { length: 64 }).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("clinic_lab_requests_org_patient_idx").on(table.organizationId, table.patientId),
+]);
 
 export const clinicPrescriptionHistory = mysqlTable("clinic_prescription_history", {
   id: int("id").autoincrement().primaryKey(),
@@ -274,7 +306,16 @@ export const clinicPrescriptionHistory = mysqlTable("clinic_prescription_history
   changedBy: varchar("changedBy", { length: 64 }).notNull(),
   snapshot: mediumtext("snapshot").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [
+  index("clinic_rx_history_org_rx_idx").on(table.organizationId, table.prescriptionId),
+]);
+
+// Server-side revocation list for signed sessions (logout). Rows can be purged after `expiresAt`.
+export const revokedSessions = mysqlTable("revoked_sessions", {
+  jti: varchar("jti", { length: 64 }).primaryKey(),
+  expiresAt: timestamp("expiresAt").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [index("revoked_sessions_expires_idx").on(table.expiresAt)]);
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
