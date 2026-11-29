@@ -95,11 +95,11 @@ describe.skipIf(!url)("sales on a real database", () => {
   });
 
   it("revokes sessions server-side and purges expired entries", async () => {
-    await db.revokeSession("jti-live", new Date(Date.now() + 60_000));
+    await db.revokeSession("jti-live", userOpenId, new Date(Date.now() + 60_000));
     expect(await db.isSessionRevoked("jti-live")).toBe(true);
     expect(await db.isSessionRevoked("jti-unknown")).toBe(false);
-    await db.revokeSession("jti-old", new Date(Date.now() - 60_000));
-    await db.revokeSession("jti-trigger", new Date(Date.now() + 60_000)); // purge runs on revoke
+    await db.revokeSession("jti-old", userOpenId, new Date(Date.now() - 60_000));
+    await db.revokeSession("jti-trigger", userOpenId, new Date(Date.now() + 60_000)); // purge runs on revoke
     expect(await db.isSessionRevoked("jti-old")).toBe(false);
     expect(await db.isSessionRevoked("jti-live")).toBe(true);
   });
@@ -108,9 +108,10 @@ describe.skipIf(!url)("sales on a real database", () => {
     const openId = `it_local_${Date.now()}`;
     await drizzleDb.insert(schema.users).values({ openId, name: "Local", loginMethod: "local" });
     await drizzleDb.insert(schema.localCredentials).values({ userOpenId: openId, emailNormalized: `${openId}@example.test`, passwordHash: "x", mustChangePassword: true });
-    expect(await db.updateInitialLocalPassword(openId, "new-hash")).toBe(true);
+    expect(await db.updateInitialLocalPassword(openId, "new-hash")).toBe(1);
     const status = await db.getLocalCredentialStatus(openId);
     expect(status?.mustChangePassword).toBe(false);
+    expect(status?.sessionVersion).toBe(1);
     expect(status?.passwordChangedAt).toBeInstanceOf(Date);
     expect(status!.passwordChangedAt!.getTime() % 1000).toBe(0);
     expect(Math.abs(Date.now() - status!.passwordChangedAt!.getTime())).toBeLessThan(5000);

@@ -1,0 +1,2 @@
+ALTER TABLE `local_credentials` ADD `sessionVersion` int DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE `sales` ADD CONSTRAINT `sales_org_invoice_unique` UNIQUE(`organizationId`,`invoiceNumber`);
