@@ -1,4 +1,5 @@
 import { COOKIE_NAME } from "@shared/const";
+import { parse as parseCookieHeader } from "cookie";
 import { hasPermission, canReadProductCost, type Permission } from "@shared/rbac";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -7,12 +8,13 @@ import {
   listCustomers, saveCustomer, listProducts, saveProduct, listExpenses, createExpense,
   createSale, listSales, getSaleItems, getDashboard, listMembers, addExistingUserToOrganization,
   getLocalCredentialByEmail, recordLocalLoginFailure, recordLocalLoginSuccess,
-  updateInitialLocalPassword, createLocalAccountForOrganization, isLocalAuthAvailable,
+  updateInitialLocalPassword, createLocalAccountForOrganization, isLocalAuthAvailable, revokeSession,
 } from "./db";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { sdk } from "./_core/sdk";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "./_core/passwords";
 import { systemRouter } from "./_core/systemRouter";
+import { isDuplicateEntryError, publicErrorMessage } from "./_core/userError";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { createLabPatient, createLabTest, createLabRequest, createLabPayment, listLabWorkspace, saveLabResult, updateLabSample, validateLabResult } from "./lab-db";
 import { createClinicAppointment, createClinicConsultation, createClinicLabRequests, createClinicPatient, createClinicPrescription, listClinicClinicalRecords, listClinicWorkspace, updateClinicAppointment, updateClinicPrescription } from "./clinic-db";
@@ -49,6 +51,19 @@ const paymentMethod = z.enum(["cash", "card", "transfer"]);
 const localEmail = z.string().trim().email().max(320);
 const localSessionMs = 12 * 60 * 60 * 1000;
 
+/** Revokes the session token carried by the request cookie. Never throws: callers must still finish their own work. */
+async function revokeRequestSession(req: { headers?: { cookie?: string } } | undefined) {
+  const token = parseCookieHeader(req?.headers?.cookie ?? "")[COOKIE_NAME];
+  if (!token) return;
+  try {
+    const session = await sdk.verifySession(token);
+    if (session?.jti && session.exp) await revokeSession(session.jti, new Date(session.exp * 1000));
+  } catch (error) {
+    // The token still expires on its own.
+    console.error("[Auth] Could not revoke session:", error instanceof Error ? error.message : error);
+  }
+}
+
 export const appRouter = router({
   system: systemRouter,
   auth: router({
@@ -83,9 +98,15 @@ export const appRouter = router({
         }
         const updated = await updateInitialLocalPassword(ctx.user.openId, await hashPassword(input.password));
         if (!updated) throw new TRPCError({ code: "FORBIDDEN", message: "Compte local introuvable." });
+        // The provisional-password session is revoked explicitly (the timestamp check alone cannot separate
+        // two events inside the same second), then a fresh session is handed back to this browser.
+        await revokeRequestSession(ctx.req);
+        const token = await sdk.createSessionToken(ctx.user.openId, { name: ctx.user.name ?? "", expiresInMs: localSessionMs });
+        ctx.res.cookie(COOKIE_NAME, token, { ...getSessionCookieOptions(ctx.req), maxAge: localSessionMs });
         return { success: true } as const;
       }),
-    logout: publicProcedure.mutation(({ ctx }) => {
+    logout: publicProcedure.mutation(async ({ ctx }) => {
+      await revokeRequestSession(ctx.req);
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
       return { success: true } as const;
@@ -139,7 +160,7 @@ export const appRouter = router({
           role: input.role,
         });
       } catch (error) {
-        if (typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "ER_DUP_ENTRY") {
+        if (isDuplicateEntryError(error)) {
           throw new TRPCError({ code: "CONFLICT", message: "Cette adresse e-mail est déjà utilisée." });
         }
         throw error;
@@ -207,9 +228,9 @@ export const appRouter = router({
     }),
     items: protectedProcedure.input(orgInput.extend({ saleId: z.number().int().positive() })).query(async ({ ctx, input }) => {
       await assertPermission(ctx.user.openId, input.organizationId, "sales:read");
-      const rows = await listSales(input.organizationId);
-      if (!rows.some(row => row.sale.id === input.saleId)) throw new TRPCError({ code: "NOT_FOUND" });
-      return getSaleItems(input.saleId);
+      const rows = await getSaleItems(input.organizationId, input.saleId);
+      if (!rows) throw new TRPCError({ code: "NOT_FOUND" });
+      return rows;
     }),
     create: protectedProcedure.input(orgInput.extend({
       customerId: z.number().int().positive().optional(), paymentMethod: z.enum(["cash", "card", "transfer", "credit"]),
@@ -218,7 +239,7 @@ export const appRouter = router({
       await assertPermission(ctx.user.openId, input.organizationId, "sales:create");
       const { organizationId, ...values } = input;
       try { return await createSale(organizationId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la vente." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer la vente.") }); }
     }),
   }),
   lab: router({
@@ -242,7 +263,10 @@ export const appRouter = router({
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:catalog:manage");
       const { organizationId, ...values } = input;
       try { return await createLabTest(organizationId, values); }
-      catch (error) { throw new TRPCError({ code: "CONFLICT", message: error instanceof Error ? error.message : "Le code d’analyse existe déjà." }); }
+      catch (error) {
+        if (isDuplicateEntryError(error)) throw new TRPCError({ code: "CONFLICT", message: "Le code d’analyse existe déjà." });
+        throw error;
+      }
     }),
     createRequest: protectedProcedure.input(orgInput.extend({
       patientId: z.number().int().positive(), prescriber: z.string().trim().max(160).optional(),
@@ -251,7 +275,7 @@ export const appRouter = router({
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
       const { organizationId, ...values } = input;
       try { return await createLabRequest(organizationId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la demande." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer la demande.") }); }
     }),
     updateSample: protectedProcedure.input(orgInput.extend({
       sampleId: z.number().int().positive(), status: z.enum(["received", "processing", "rejected"]), note: z.string().trim().max(500).optional(), collectedAt: z.string().datetime({ offset: true }).optional(),
@@ -259,24 +283,24 @@ export const appRouter = router({
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
       if (input.status === "rejected" && !input.note) throw new TRPCError({ code: "BAD_REQUEST", message: "Une raison doit être saisie pour rejeter un échantillon." });
       try { return await updateLabSample(input.organizationId, input.sampleId, input.status, input.note, input.collectedAt); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de mettre à jour le prélèvement." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible de mettre à jour le prélèvement.") }); }
     }),
     saveResult: protectedProcedure.input(orgInput.extend({ itemId: z.number().int().positive(), result: z.string().trim().min(1).max(4000) })).mutation(async ({ ctx, input }) => {
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:results:manage");
       try { return await saveLabResult(input.organizationId, ctx.user.openId, input.itemId, input.result); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer le résultat." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer le résultat.") }); }
     }),
     validateResult: protectedProcedure.input(orgInput.extend({ itemId: z.number().int().positive() })).mutation(async ({ ctx, input }) => {
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:results:manage");
       try { return await validateLabResult(input.organizationId, ctx.user.openId, input.itemId); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de valider le résultat." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible de valider le résultat.") }); }
     }),
     recordPayment: protectedProcedure.input(orgInput.extend({
       requestId: z.number().int().positive(), amount: z.string().regex(/^\d{1,11}(\.\d{1,2})?$/), paymentMethod,
     })).mutation(async ({ ctx, input }) => {
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:payments:create");
       try { return await createLabPayment(input.organizationId, ctx.user.openId, input.requestId, input.amount, input.paymentMethod); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer le paiement." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer le paiement.") }); }
     }),
   }),
   clinic: router({
@@ -295,7 +319,7 @@ export const appRouter = router({
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
       const { organizationId, ...values } = input;
       try { return await createClinicPatient(organizationId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’ajouter le patient." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’ajouter le patient.") }); }
     }),
     createAppointment: protectedProcedure.input(orgInput.extend({
       patientId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(),
@@ -304,14 +328,14 @@ export const appRouter = router({
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
       const { organizationId, ...values } = input;
       try { return await createClinicAppointment(organizationId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de créer le rendez-vous." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible de créer le rendez-vous.") }); }
     }),
     updateAppointment: protectedProcedure.input(orgInput.extend({
       appointmentId: z.number().int().positive(), status: z.enum(["confirmed", "arrived", "cancelled", "completed"]),
     })).mutation(async ({ ctx, input }) => {
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
       try { return await updateClinicAppointment(input.organizationId, input.appointmentId, input.status); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de mettre à jour le rendez-vous." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible de mettre à jour le rendez-vous.") }); }
     }),
     createConsultation: protectedProcedure.input(orgInput.extend({
       patientId: z.number().int().positive(), appointmentId: z.number().int().positive().optional(),
@@ -321,7 +345,7 @@ export const appRouter = router({
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:consultations:manage");
       const { organizationId, ...values } = input;
       try { return await createClinicConsultation(organizationId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer la consultation." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer la consultation.") }); }
     }),
     createPrescription: protectedProcedure.input(orgInput.extend({
       patientId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(), notes: z.string().trim().max(5000).optional(),
@@ -330,7 +354,7 @@ export const appRouter = router({
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:prescriptions:manage");
       const { organizationId, ...values } = input;
       try { return await createClinicPrescription(organizationId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer l’ordonnance." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer l’ordonnance.") }); }
     }),
     updatePrescription: protectedProcedure.input(orgInput.extend({
       prescriptionId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(), notes: z.string().trim().max(5000).optional(),
@@ -339,7 +363,7 @@ export const appRouter = router({
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:prescriptions:manage");
       const { organizationId, prescriptionId, ...values } = input;
       try { return await updateClinicPrescription(organizationId, prescriptionId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible de modifier l’ordonnance." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible de modifier l’ordonnance.") }); }
     }),
     createLabRequests: protectedProcedure.input(orgInput.extend({
       patientId: z.number().int().positive(), practitioner: z.string().trim().max(160).optional(), analyses: z.array(z.string().trim().min(1).max(240)).min(1).max(30), instructions: z.string().trim().max(2000).optional(),
@@ -347,7 +371,7 @@ export const appRouter = router({
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:prescriptions:manage");
       const { organizationId, ...values } = input;
       try { return await createClinicLabRequests(organizationId, ctx.user.openId, values); }
-      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Impossible d’enregistrer les analyses." }); }
+      catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: publicErrorMessage(error, "Impossible d’enregistrer les analyses.") }); }
     }),
   }),
 });
