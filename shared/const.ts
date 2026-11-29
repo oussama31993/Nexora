@@ -1,6 +1,8 @@
 export const COOKIE_NAME = "webdev_app_session";
 export const CSRF_COOKIE_NAME = "__Host-nexora_csrf";
 export const ONE_YEAR_MS = 1000 * 60 * 60 * 24 * 365;
+// Signed app sessions (OAuth login) last 7 days; local-credential sessions are shorter (see routers.ts).
+export const SESSION_MS = 1000 * 60 * 60 * 24 * 7;
 export const AXIOS_TIMEOUT_MS = 30_000;
 export const UNAUTHED_ERR_MSG = 'Please login (10001)';
 export const NOT_ADMIN_ERR_MSG = 'You do not have required permission (10002)';

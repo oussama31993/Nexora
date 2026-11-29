@@ -64,6 +64,13 @@
       "when": 1795863415791,
       "tag": "0008_organization_rbac_categories",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "5",
+      "when": 1795896672325,
+      "tag": "0009_audit_sessions_security",
+      "breakpoints": true
     }
   ]
 }

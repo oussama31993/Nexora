@@ -2,9 +2,17 @@ import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from '@shared/const';
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
+import { ENV } from "./env";
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
+  // Unexpected failures (SQL, driver, bugs) never expose their message or stack in production.
+  errorFormatter({ shape, error }) {
+    if (error.code === "INTERNAL_SERVER_ERROR" && ENV.isProduction) {
+      return { ...shape, message: "Erreur interne du serveur.", data: { ...shape.data, stack: undefined } };
+    }
+    return shape;
+  },
 });
 
 export const router = t.router;
