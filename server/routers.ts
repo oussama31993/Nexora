@@ -83,7 +83,7 @@ async function revokeRequestSession(req: { headers?: { cookie?: string } } | und
   if (!token) return;
   try {
     const session = await sdk.verifySession(token);
-    if (session?.jti && session.exp) await revokeSession(session.jti, new Date(session.exp * 1000));
+    if (session?.jti && session.exp) await revokeSession(session.jti, session.openId, new Date(session.exp * 1000));
   } catch (error) {
     // The token still expires on its own.
     console.error("[Auth] Could not revoke session:", error instanceof Error ? error.message : error);

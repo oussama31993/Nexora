@@ -503,23 +503,23 @@ export async function addExistingUserToOrganization(
   });
 }
 
-export async function revokeSession(jti: string, expiresAt: Date) {
+export async function revokeSession(jti: string, userOpenId: string, expiresAt: Date) {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  await db.insert(revokedSessions).values({ jti, expiresAt }).onDuplicateKeyUpdate({ set: { expiresAt } });
+  await db.insert(revokedSessions).values({ jti, userOpenId, expiresAt }).onDuplicateKeyUpdate({ set: { expiresAt } });
   // Opportunistic purge: expired tokens are rejected by signature expiry anyway.
   await db.delete(revokedSessions).where(lt(revokedSessions.expiresAt, new Date()));
 }
 
 export async function isSessionRevoked(jti: string): Promise<boolean> {
   const db = await getDb();
-  if (!db) return false;
+  if (!db) throw new Error("Session revocation storage is unavailable");
   try {
     const rows = await db.select({ jti: revokedSessions.jti }).from(revokedSessions).where(eq(revokedSessions.jti, jti)).limit(1);
     return rows.length > 0;
   } catch (error) {
-    // Deployed before migration 0008: keep serving instead of locking everyone out.
-    if (isMissingTableError(error)) { console.warn("[Auth] revoked_sessions table is missing; apply migration 0008."); return false; }
+    // Missing revocation storage must fail closed for tokens carrying a jti.
+    if (isMissingTableError(error)) throw new Error("Session revocation migration 0009 is required", { cause: error });
     throw error;
   }
 }
