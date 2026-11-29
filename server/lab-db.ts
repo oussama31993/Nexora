@@ -2,6 +2,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { getDb } from "./db";
 import { labPatients, labPayments, labRequestItems, labRequests, labSamples, labTests } from "../drizzle/schema";
+import { UserFacingError } from "./_core/userError";
 
 function cents(value: string | number): number {
   const [whole, fraction = ""] = String(value).split(".");
@@ -61,9 +62,9 @@ export async function createLabRequest(organizationId: number, userOpenId: strin
   if (!db) throw new Error("Database is not available");
   return db.transaction(async tx => {
     const patient = await tx.select().from(labPatients).where(and(eq(labPatients.id, input.patientId), eq(labPatients.organizationId, organizationId))).limit(1);
-    if (!patient.length) throw new Error("Patient introuvable dans cet établissement.");
+    if (!patient.length) throw new UserFacingError("Patient introuvable dans cet établissement.");
     const tests = await tx.select().from(labTests).where(and(eq(labTests.organizationId, organizationId), eq(labTests.active, true), inArray(labTests.id, input.testIds)));
-    if (tests.length !== input.testIds.length) throw new Error("Une ou plusieurs analyses ne sont pas disponibles pour cet établissement.");
+    if (tests.length !== input.testIds.length) throw new UserFacingError("Une ou plusieurs analyses ne sont pas disponibles pour cet établissement.");
     const totalCents = tests.reduce((total, test) => total + cents(test.price), 0);
     const tempRequestNumber = `TMP-${randomUUID()}`;
     const inserted = await tx.insert(labRequests).values({
@@ -103,15 +104,15 @@ export async function updateLabSample(organizationId: number, sampleId: number, 
   return db.transaction(async tx => {
     const rows = await tx.select().from(labSamples).where(and(eq(labSamples.id, sampleId), eq(labSamples.organizationId, organizationId))).limit(1).for("update");
     const sample = rows[0];
-    if (!sample) throw new Error("Échantillon introuvable dans cet établissement.");
-    if (!sampleTransitions[sample.status]?.includes(status)) throw new Error("Cette transition d’état d’échantillon n’est pas autorisée.");
+    if (!sample) throw new UserFacingError("Échantillon introuvable dans cet établissement.");
+    if (!sampleTransitions[sample.status]?.includes(status)) throw new UserFacingError("Cette transition d’état d’échantillon n’est pas autorisée.");
     if (status === "rejected") {
       const sampleItems = await tx.select().from(labRequestItems).where(and(eq(labRequestItems.sampleId, sampleId), eq(labRequestItems.organizationId, organizationId)));
-      if (sampleItems.some(item => item.status !== "pending")) throw new Error("Un échantillon avec des résultats saisis ne peut pas être rejeté.");
+      if (sampleItems.some(item => item.status !== "pending")) throw new UserFacingError("Un échantillon avec des résultats saisis ne peut pas être rejeté.");
     }
     const now = new Date();
     const collectedAt = collectedAtInput ? new Date(collectedAtInput) : sample.collectedAt ?? now;
-    if (Number.isNaN(collectedAt.getTime())) throw new Error("Date de prélèvement invalide.");
+    if (Number.isNaN(collectedAt.getTime())) throw new UserFacingError("Date de prélèvement invalide.");
     const rejectionNote = status === "rejected" && note
       ? [sample.note, note].filter(Boolean).join(" · ").slice(-500)
       : sample.note;
@@ -134,10 +135,10 @@ export async function saveLabResult(organizationId: number, userOpenId: string, 
   return db.transaction(async tx => {
     const rows = await tx.select().from(labRequestItems).where(and(eq(labRequestItems.id, itemId), eq(labRequestItems.organizationId, organizationId))).limit(1).for("update");
     const item = rows[0];
-    if (!item) throw new Error("Analyse introuvable dans cet établissement.");
-    if (item.status === "validated") throw new Error("Un résultat validé ne peut pas être modifié.");
+    if (!item) throw new UserFacingError("Analyse introuvable dans cet établissement.");
+    if (item.status === "validated") throw new UserFacingError("Un résultat validé ne peut pas être modifié.");
     const sampleRows = await tx.select().from(labSamples).where(and(eq(labSamples.id, item.sampleId), eq(labSamples.organizationId, organizationId))).limit(1);
-    if (sampleRows[0]?.status !== "processing") throw new Error("Le prélèvement doit être passé « en analyse » avant la saisie d’un résultat.");
+    if (sampleRows[0]?.status !== "processing") throw new UserFacingError("Le prélèvement doit être passé « en analyse » avant la saisie d’un résultat.");
     await tx.update(labRequestItems).set({ result, enteredBy: userOpenId, status: "entered", validatedBy: null, validatedAt: null })
       .where(and(eq(labRequestItems.id, itemId), eq(labRequestItems.organizationId, organizationId)));
     const all = await tx.select().from(labRequestItems).where(and(eq(labRequestItems.requestId, item.requestId), eq(labRequestItems.organizationId, organizationId)));
@@ -154,11 +155,11 @@ export async function validateLabResult(organizationId: number, userOpenId: stri
   return db.transaction(async tx => {
     const rows = await tx.select().from(labRequestItems).where(and(eq(labRequestItems.id, itemId), eq(labRequestItems.organizationId, organizationId))).limit(1).for("update");
     const item = rows[0];
-    if (!item) throw new Error("Analyse introuvable dans cet établissement.");
-    if (item.status !== "entered") throw new Error("Saisissez puis enregistrez un résultat avant de le valider.");
-    if (!item.result?.trim()) throw new Error("Saisissez un résultat avant de le valider.");
+    if (!item) throw new UserFacingError("Analyse introuvable dans cet établissement.");
+    if (item.status !== "entered") throw new UserFacingError("Saisissez puis enregistrez un résultat avant de le valider.");
+    if (!item.result?.trim()) throw new UserFacingError("Saisissez un résultat avant de le valider.");
     const sampleRows = await tx.select().from(labSamples).where(and(eq(labSamples.id, item.sampleId), eq(labSamples.organizationId, organizationId))).limit(1);
-    if (sampleRows[0]?.status !== "processing") throw new Error("Seuls les résultats d’un échantillon en analyse peuvent être validés.");
+    if (sampleRows[0]?.status !== "processing") throw new UserFacingError("Seuls les résultats d’un échantillon en analyse peuvent être validés.");
     await tx.update(labRequestItems).set({ status: "validated", validatedBy: userOpenId, validatedAt: new Date() })
       .where(and(eq(labRequestItems.id, itemId), eq(labRequestItems.organizationId, organizationId)));
     const sampleItems = await tx.select().from(labRequestItems).where(and(eq(labRequestItems.sampleId, item.sampleId), eq(labRequestItems.organizationId, organizationId)));
@@ -179,12 +180,12 @@ export async function createLabPayment(organizationId: number, userOpenId: strin
   return db.transaction(async tx => {
     const rows = await tx.select().from(labRequests).where(and(eq(labRequests.id, requestId), eq(labRequests.organizationId, organizationId))).limit(1).for("update");
     const request = rows[0];
-    if (!request) throw new Error("Demande introuvable dans cet établissement.");
+    if (!request) throw new UserFacingError("Demande introuvable dans cet établissement.");
     const payments = await tx.select().from(labPayments).where(and(eq(labPayments.requestId, requestId), eq(labPayments.organizationId, organizationId)));
     const paidCents = payments.reduce((sum, item) => sum + cents(item.amount), 0);
     const paymentCents = cents(paymentAmount);
     const dueCents = cents(request.total) - paidCents;
-    if (paymentCents <= 0 || paymentCents > dueCents) throw new Error("Le versement doit être positif et ne peut pas dépasser le solde dû.");
+    if (paymentCents <= 0 || paymentCents > dueCents) throw new UserFacingError("Le versement doit être positif et ne peut pas dépasser le solde dû.");
     const temp = `TMP-${randomUUID()}`;
     const inserted = await tx.insert(labPayments).values({ organizationId, requestId, receiptNumber: temp, amount: amount(paymentCents), balanceAfter: amount(dueCents - paymentCents), paymentMethod, createdBy: userOpenId });
     const paymentId = Number(inserted[0].insertId);
