@@ -331,7 +331,7 @@ export async function createSale(organizationId: number, userOpenId: string, inp
 const formatScaledNegative = (milli: bigint) => formatMilli(-milli);
 export async function listSales(organizationId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
-  return db.select({ sale: sales, customerName: customers.name }).from(sales).leftJoin(customers, eq(sales.customerId, customers.id)).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.createdAt)).limit(200);
+  return db.select({ sale: sales, customerName: customers.name }).from(sales).leftJoin(customers, eq(sales.customerId, customers.id)).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.createdAt), desc(sales.id)).limit(200);
 }
 export async function getSaleItems(organizationId: number, saleId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
