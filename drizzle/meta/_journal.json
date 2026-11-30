@@ -57,6 +57,34 @@
       "when": 1795770096037,
       "tag": "0007_wet_richard_fisk",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "5",
+      "when": 1795863415791,
+      "tag": "0008_organization_rbac_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "5",
+      "when": 1795896672325,
+      "tag": "0009_audit_sessions_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "5",
+      "when": 1795962032147,
+      "tag": "0010_session_version_invoice_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "5",
+      "when": 1795977406109,
+      "tag": "0011_tenant_indexes_foreign_keys",
+      "breakpoints": true
     }
   ]
 }

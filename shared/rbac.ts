@@ -43,13 +43,15 @@ export const rolePermissions: Record<OrganizationRole, readonly Permission[]> = 
   viewer,
 };
 
-export function hasPermission(role: string, permission: Permission): boolean {
+export function hasPermission(role: string, permission: Permission, customPermissions?: readonly Permission[]): boolean {
+  if (role === "owner") return rolePermissions.owner.includes(permission);
+  if (customPermissions !== undefined) return customPermissions.includes(permission);
   return organizationRoles.includes(role as OrganizationRole)
     && rolePermissions[role as OrganizationRole].includes(permission);
 }
 
-export function canReadProductCost(role: string): boolean {
-  return hasPermission(role, "products:readCost");
+export function canReadProductCost(role: string, customPermissions?: readonly Permission[]): boolean {
+  return hasPermission(role, "products:readCost", customPermissions);
 }
 
 export const roleLabels: Record<OrganizationRole, string> = {

@@ -12,13 +12,32 @@ import { createContext } from "./context";
 import { getSessionCookieOptions } from "./cookies";
 import { matchesCsrfToken } from "./csrf";
 import { serveStatic, setupVite } from "./vite";
+import { createRateLimiter, isTrpcProcedure } from "./rateLimit";
+import { securityHeaders } from "./security";
+import { ENV } from "./env";
 
 async function startServer() {
   const app = express();
   const server = createServer(app);
-  // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  app.disable("x-powered-by");
+  // Behind the platform proxy `req.ip` must come from X-Forwarded-For; set TRUST_PROXY_HOPS=0 when exposed directly.
+  const proxyHops = Number(process.env.TRUST_PROXY_HOPS ?? "1");
+  if (Number.isInteger(proxyHops) && proxyHops >= 0) app.set("trust proxy", proxyHops);
+  app.use(securityHeaders({
+    production: ENV.isProduction,
+    frameAncestors: process.env.CSP_FRAME_ANCESTORS,
+    enforceCsp: process.env.CSP_ENFORCE === "true",
+  }));
+  // Every API call is JSON; the old 50 MB limit let a single request exhaust memory.
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ limit: "100kb", extended: true }));
+  // Brute-force guard for credential endpoints (per client IP), on top of the per-account lockout.
+  app.use(createRateLimiter({
+    windowMs: 15 * 60_000, max: 20,
+    match: req => req.method === "POST" && isTrpcProcedure(req, "auth.localLogin", "auth.changeInitialPassword"),
+    message: "Trop de tentatives de connexion. Réessayez dans quelques minutes.",
+  }));
+  app.use("/api", createRateLimiter({ windowMs: 60_000, max: 600, message: "Trop de requêtes. Réessayez dans un instant." }));
   app.use((req, res, next) => {
     const cookies = parseCookieHeader(req.headers.cookie ?? "");
     if (req.method === "GET" && !cookies[CSRF_COOKIE_NAME]) {
@@ -47,6 +66,9 @@ async function startServer() {
     createExpressMiddleware({
       router: appRouter,
       createContext,
+      onError({ error, path }) {
+        if (error.code === "INTERNAL_SERVER_ERROR") console.error(`[trpc] ${path ?? "?"} failed:`, error);
+      },
     })
   );
   // development mode uses Vite, production mode uses static files
@@ -55,6 +77,14 @@ async function startServer() {
   } else {
     serveStatic(app);
   }
+
+  // Body-parser failures (too large, malformed JSON) get a short JSON answer instead of a stack trace.
+  app.use((error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(error);
+    const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
+    if (status >= 500) console.error("[server] unhandled error:", error);
+    res.status(status).json({ error: status === 413 ? "Payload too large" : status < 500 ? "Bad request" : "Internal server error" });
+  });
 
   const port = Number(process.env.PORT || "3000");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
