@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
-import { CalendarDays, ClipboardList, HeartPulse, Plus, Search, ShieldCheck, Stethoscope, Trash2, UserRound } from "lucide-react";
+import { CalendarDays, ClipboardList, HeartPulse, Plus, Search, ShieldCheck, Stethoscope, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import medicineCatalog from "@/data/medicines-dz-2025.json";
-import { loadPrintTemplate, savePrintTemplate, saveWatermarkImage, type PrintTemplate } from "@/lib/print-template";
+import { loadPrintTemplate, type PrintTemplate } from "@/lib/print-template";
 
 type Lang = "fr" | "en" | "ar";
 type Props = { organization: { id: number; name: string; address?: string | null; phone?: string | null }; page: string; lang: Lang; canManageConsultations: boolean; canManagePrescriptions: boolean; onNavigate: (page: string) => void };
@@ -16,30 +16,6 @@ const copy: Record<Lang, Record<string, string>> = {
 const defaultMedicalEmblem = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 220"><g fill="#187bb4"><path d="M96 39C71 14 47 15 18 26c19 4 27 17 48 20-22 2-36-5-52-2 19 17 41 23 72 11l13-7V39zm8 0c25-25 49-24 78-13-19 4-27 17-48 20 22 2 36-5 52-2-19 17-41 23-72 11l-13-7V39z"/><circle cx="100" cy="24" r="9"/><path d="M96 32h8v163h-8z"/></g><path d="M100 61c-29 0-30 29 0 29s29 28 0 28-29 28 0 28 29 27 0 27-27 20-13 31" fill="none" stroke="#187bb4" stroke-linecap="round" stroke-width="8"/><path d="M100 61c29 0 30 29 0 29s-29 28 0 28 29 28 0 28-29 27 0 27 27 20 13 31" fill="none" stroke="#187bb4" stroke-linecap="round" stroke-width="4" opacity=".65"/></svg>`)}`;
 const statusNext: Record<string, string[]> = { scheduled: ["confirmed", "arrived", "cancelled"], confirmed: ["arrived", "cancelled"], arrived: ["completed"], cancelled: [], completed: [] };
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"\']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "\'": "&#39;" })[character]!);
-const watermarkFromFile = (file: File): Promise<string> => new Promise((resolve, reject) => {
-  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) { reject(new Error("Choisissez une image PNG, JPEG ou WebP.")); return; }
-  if (file.size > 5 * 1024 * 1024) { reject(new Error("L’image doit faire moins de 5 Mo.")); return; }
-  const source = URL.createObjectURL(file);
-  const image = new Image();
-  const fail = () => { URL.revokeObjectURL(source); reject(new Error("Impossible de lire cette image.")); };
-  image.onerror = fail;
-  image.onload = () => {
-    try {
-      const scale = Math.min(1, 1400 / Math.max(image.naturalWidth, image.naturalHeight));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Le traitement de l’image n’est pas disponible.");
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL("image/webp", 0.8);
-      if (data.length > 1_200_000) throw new Error("Image trop lourde après compression; choisissez une image plus légère.");
-      URL.revokeObjectURL(source);
-      resolve(data);
-    } catch (error) { URL.revokeObjectURL(source); reject(error); }
-  };
-  image.src = source;
-});
 export function ClinicWorkspace({ organization, page, lang, canManageConsultations, canManagePrescriptions, onNavigate }: Props) {
   const t = (key: string) => copy[lang][key] ?? copy.fr[key] ?? key;
   const utils = trpc.useUtils();
@@ -53,8 +29,6 @@ export function ClinicWorkspace({ organization, page, lang, canManageConsultatio
   const [consultPatientId, setConsultPatientId] = useState("");
   const [prescriptionId, setPrescriptionId] = useState<number | null>(null);
   const [printTemplate, setPrintTemplate] = useState<PrintTemplate>(() => loadPrintTemplate(organization.id));
-  const [watermarkBusy, setWatermarkBusy] = useState(false);
-  const setBrand = (key: keyof PrintTemplate, value: string) => setPrintTemplate(prev => { const next = { ...prev, [key]: value }; savePrintTemplate(organization.id, next); return next; });
   const [prescriptionPatientId, setPrescriptionPatientId] = useState("");
   const [practitioner, setPractitioner] = useState("");
   const [prescriptionNotes, setPrescriptionNotes] = useState("");
@@ -141,9 +115,7 @@ export function ClinicWorkspace({ organization, page, lang, canManageConsultatio
         {consultations.length ? <div className="nx-clinic-consultations">{consultations.map(row => <article key={row.id}><div><strong>{row.patient.fullName}</strong><span>{formatDate(row.createdAt)} · {row.consultationType}{row.practitioner ? ` · ${row.practitioner}` : ""}</span></div><p>{row.notes}</p></article>)}</div> : <p className="nx-empty-note">{t("noConsultations")}</p>}
       </section>
     </div> : <section className="nx-panel nx-callout"><ShieldCheck size={20}/><p>{t("consultationsRestricted")}</p></section>)}
-    {current === "prescriptions" && (canManagePrescriptions ? <div className="nx-lab-columns"><section className="nx-panel nx-print-settings"><h3>Paramétrage du modèle papier</h3><p className="nx-empty-note">Les changements sont mémorisés dans ce navigateur et reflétés dans l’aperçu et l’impression.</p><div className="nx-template-settings-grid"><label><span>Nom du praticien (gauche)</span><input maxLength={160} placeholder="Dr Nom Prénom" value={printTemplate.headerName} onChange={e => setBrand("headerName", e.target.value)}/></label><label><span>Spécialité</span><input maxLength={160} placeholder="Médecine Générale" value={printTemplate.headerSpecialty} onChange={e => setBrand("headerSpecialty", e.target.value)}/></label><label><span>Téléphone</span><input maxLength={80} placeholder="0522 000 000" value={printTemplate.headerPhone} onChange={e => setBrand("headerPhone", e.target.value)}/></label><label><span>E-mail</span><input type="email" maxLength={160} placeholder="adresse@exemple.dz" value={printTemplate.headerEmail} onChange={e => setBrand("headerEmail", e.target.value)}/></label><label dir="rtl"><span>اسم ولقب الطبيب (يمين)</span><input dir="rtl" maxLength={160} placeholder="اسم ولقب الدكتور" value={printTemplate.headerNameAr} onChange={e => setBrand("headerNameAr", e.target.value)}/></label><label dir="rtl"><span>التخصص</span><input dir="rtl" maxLength={160} placeholder="تخصص الطب العام" value={printTemplate.headerSpecialtyAr} onChange={e => setBrand("headerSpecialtyAr", e.target.value)}/></label><label dir="rtl"><span>الهاتف</span><input dir="rtl" maxLength={80} placeholder="الهاتف : 000 000 0522" value={printTemplate.headerPhoneAr} onChange={e => setBrand("headerPhoneAr", e.target.value)}/></label><label dir="rtl"><span>البريد الإلكتروني</span><input dir="rtl" maxLength={160} placeholder="Adresse mail@gmail.com" value={printTemplate.headerEmailAr} onChange={e => setBrand("headerEmailAr", e.target.value)}/></label><label><span>Titre du document</span><input maxLength={120} value={printTemplate.title} onChange={e => setBrand("title", e.target.value)}/></label><label className="nx-template-footer-field"><span>Pied de page (adresse, ville, BP, coordonnées)</span><textarea rows={2} maxLength={500} value={printTemplate.footer} onChange={e => setBrand("footer", e.target.value)}/></label></div><label><span>Emblème central et filigrane · PNG, JPEG ou WebP · 5 Mo max</span><input type="file" accept="image/png,image/jpeg,image/webp" disabled={watermarkBusy} onChange={async event => { const input = event.currentTarget; const file = input.files?.[0]; input.value = ""; if (!file) return; setWatermarkBusy(true); try { const watermarkImage = await watermarkFromFile(file); saveWatermarkImage(organization.id, watermarkImage); const next = { ...printTemplate, watermarkImage }; savePrintTemplate(organization.id, next); setPrintTemplate(next); toast.success("Emblème et filigrane enregistrés sur cet appareil."); } catch (error) { toast.error(error instanceof Error ? error.message : "Image invalide."); } finally { setWatermarkBusy(false); } }}/></label>
-      <div className="nx-watermark-settings"><small>{watermarkBusy ? "Préparation de l’image…" : "L’image choisie apparaît en petit dans l’en-tête et en filigrane pâle au centre."}</small><div><img src={printTemplate.watermarkImage || defaultMedicalEmblem} alt="Aperçu de l’emblème"/>{printTemplate.watermarkImage ? <button type="button" className="nx-secondary" onClick={() => { saveWatermarkImage(organization.id, ""); const next = { ...printTemplate, watermarkImage: "" }; savePrintTemplate(organization.id, next); setPrintTemplate(next); }}><Trash2 size={14}/>Restaurer l’emblème standard</button> : <p>Emblème médical standard actif.</p>}</div></div></section>
-      <section className="nx-panel nx-prescription-workbench"><div className="nx-panel-title"><div><span className="nx-eyebrow">04 · PRESCRIPTION</span><h3>{prescriptionId ? "Modifier l’ordonnance" : "Nouvelle ordonnance"}</h3></div><ClipboardList size={19}/></div><div className="nx-prescription-editor-preview">
+    {current === "prescriptions" && (canManagePrescriptions ? <div className="nx-lab-columns">      <section className="nx-panel nx-prescription-workbench"><div className="nx-panel-title"><div><span className="nx-eyebrow">04 · PRESCRIPTION</span><h3>{prescriptionId ? "Modifier l’ordonnance" : "Nouvelle ordonnance"}</h3></div><ClipboardList size={19}/></div><div className="nx-prescription-editor-preview">
         <form className="nx-form" onSubmit={event => { event.preventDefault(); const items = prescriptionLines.filter(item => item.medicineLabel.trim()).map(item => { const entry = medicineCatalog.items.find(candidate => `${candidate.brand} — ${candidate.inn} ${candidate.strength} (${candidate.form})` === item.medicineLabel); return { ...item, medicineCode: entry?.code }; }); if (!items.length) { toast.error("Ajoutez au moins un médicament."); return; } const payload = { organizationId: organization.id, practitioner: practitioner || undefined, notes: prescriptionNotes || undefined, items }; if (prescriptionId) prescriptionUpdate.mutate({ ...payload, prescriptionId }); else prescriptionSave.mutate({ ...payload, patientId: Number(prescriptionPatientId) }); }}>
           {!prescriptionId && <label><span>Patient *</span><select required value={prescriptionPatientId} onChange={event => setPrescriptionPatientId(event.target.value)}><option value="">{t("choosePatient")}</option>{patients.map(patient => <option key={patient.id} value={patient.id}>{patient.fullName} · {patient.patientNumber}</option>)}</select></label>}
           <label><span>Prescripteur</span><input value={practitioner} onChange={event => setPractitioner(event.target.value)} maxLength={160}/></label>
