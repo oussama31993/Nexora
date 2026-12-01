@@ -1,9 +1,33 @@
-export type PrintTemplate = { header: string; footer: string; watermark: string; watermarkImage?: string };
+export type PrintTemplate = {
+  /** Legacy field retained so existing browser settings remain readable. */
+  header: string;
+  title: string;
+  headerName: string;
+  headerSpecialty: string;
+  headerPhone: string;
+  headerEmail: string;
+  headerNameAr: string;
+  headerSpecialtyAr: string;
+  headerPhoneAr: string;
+  headerEmailAr: string;
+  footer: string;
+  watermark: string;
+  watermarkImage?: string;
+};
 const templateKey = (organizationId: number) => `nexora-print-template-${organizationId}`;
 const watermarkKey = (organizationId: number) => `nexora-print-template-${organizationId}-watermark`;
 export const defaultPrintTemplate: PrintTemplate = {
   header: "Cabinet médical",
-  footer: "Document établi par le professionnel de santé · Signature et cachet",
+  title: "Ordonnance Médicale",
+  headerName: "",
+  headerSpecialty: "",
+  headerPhone: "",
+  headerEmail: "",
+  headerNameAr: "",
+  headerSpecialtyAr: "",
+  headerPhoneAr: "",
+  headerEmailAr: "",
+  footer: "",
   watermark: "",
   watermarkImage: "",
 };
@@ -15,7 +39,8 @@ export function loadPrintTemplate(organizationId: number): PrintTemplate {
     if (legacyImage && !localStorage.getItem(watermarkKey(organizationId))) {
       localStorage.setItem(watermarkKey(organizationId), legacyImage);
     }
-    return { ...defaultPrintTemplate, ...stored, watermarkImage };
+    const legacyHeader = stored.header && stored.header !== defaultPrintTemplate.header ? stored.header : "";
+    return { ...defaultPrintTemplate, ...stored, headerName: stored.headerName ?? legacyHeader, watermarkImage };
   } catch {
     return defaultPrintTemplate;
   }
