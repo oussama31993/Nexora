@@ -65,6 +65,7 @@
 - [x] Modification d’une ordonnance existante pour owner/manager, avec sauvegarde du snapshot précédent et métadonnées de modification.
 - [x] Demandes d’analyses patient-spécifiques saisies au Cabinet et chronologie des consultations, ordonnances et analyses demandées. Pas d’intégration automatique Cabinet↔Laboratoire ni d’affirmation d’exhaustivité nationale du catalogue d’analyses.
 - [x] Dans Paramètres du profil Cabinet médical, afficher en temps réel un aperçu du modèle d’ordonnance qui reflète les champs français et arabes, le titre, l’image/filigrane et le pied de page sans rechargement; utiliser un contenu fictif clairement signalé et ne créer aucune donnée clinique.
+- [x] Dans Ordonnances, afficher en temps réel l’aperçu de la demande d’analyses à partir des valeurs du formulaire; réutiliser le canevas de l’ordonnance (en-têtes, emblème/filigrane, mise en page et pied de page) et refléter le patient choisi, les analyses et les consignes sans créer d’enregistrement supplémentaire.
 - [x] RBAC et tests automatisés ajoutés pour les nouveaux endpoints cliniques. `pnpm check`, `pnpm test` (40 tests) et `pnpm build` passent.
 - [x] Migrations additives `0005`–`0007` appliquées; tables `clinic_prescriptions`, `clinic_prescription_items`, `clinic_lab_requests`, `clinic_prescription_history`, colonnes de modification et type `mediumtext` vérifiés en base; les tables cliniques restent vides de données de test. Manifeste et racine Preview répondent HTTP 200; aucune publication effectuée.
 
