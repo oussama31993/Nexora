@@ -12,6 +12,7 @@ import { LaboratoryWorkspace } from "@/components/LaboratoryWorkspace";
 import { ClinicWorkspace } from "@/components/ClinicWorkspace";
 import { PrescriptionTemplateSettings } from "@/components/PrescriptionTemplateSettings";
 import { findSaleProductByCode, searchSaleProducts } from "@/lib/sale-product-search";
+import { cacheLicenseCertificate, clearCachedLicenseCertificate, readCachedLicenseState } from "@/lib/license-cache";
 
 type PageKey = string;
 type Lang = "fr" | "en" | "ar";
@@ -43,6 +44,8 @@ export default function Home() {
   const lang:Lang = active?.language ?? "fr";
   const t = (key:string) => copy[lang][key] ?? copy.fr[key] ?? key;
   const [page, setPage] = useState<PageKey>("dashboard");
+  const [licenseCacheState, setLicenseCacheState] = useState<"valid" | "expired" | "missing">("missing");
+  const [networkOnline, setNetworkOnline] = useState(() => typeof navigator === "undefined" ? true : navigator.onLine);
   const [mobileNav, setMobileNav] = useState(false);
   const [modal, setModal] = useState<"org"|"customer"|"product"|"expense"|"sale"|"settings"|null>(null);
   const [invoiceId, setInvoiceId] = useState<number | undefined>();
@@ -60,6 +63,7 @@ export default function Home() {
   const [dateTo, setDateTo] = useState("");
   const enabled = !!active?.id;
   const orgInput = { organizationId: active?.id ?? 0 };
+  const licenseCertificateQ = trpc.licenses.certificate.useQuery(orgInput, { enabled: !!auth.user && enabled, refetchInterval: 12 * 60 * 60 * 1000, retry: false });
   const dashboard = trpc.dashboard.useQuery(orgInput, { enabled: enabled && businessProfile.commerce && allowed("dashboard:read"), refetchInterval: 30000 });
   const customersQ = trpc.customers.list.useQuery({ ...orgInput, search }, { enabled: enabled && businessProfile.commerce && allowed("customers:read") });
   const productsQ = trpc.products.list.useQuery({ ...orgInput, search }, { enabled: enabled && businessProfile.commerce && allowed("products:read") });
@@ -69,6 +73,31 @@ export default function Home() {
   const organizationRolesQ = trpc.workspace.roles.useQuery(orgInput, { enabled: enabled && allowed("team:read") });
   const productCategoriesQ = trpc.products.categories.useQuery(orgInput, { enabled: enabled && businessProfile.commerce && (allowed("products:read") || allowed("products:create") || allowed("products:update")) });
   const localAuthReadyQ = trpc.auth.localAvailability.useQuery(undefined, { enabled: !!auth.user });
+  useEffect(() => {
+    if (!active?.id) { setLicenseCacheState("missing"); return; }
+    let cancelled = false;
+    void readCachedLicenseState(active.id).then(state => { if (!cancelled) setLicenseCacheState(state); });
+    return () => { cancelled = true; };
+  }, [active?.id]);
+  useEffect(() => {
+    const update = () => setNetworkOnline(navigator.onLine);
+    window.addEventListener("online", update); window.addEventListener("offline", update);
+    return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
+  }, []);
+  useEffect(() => {
+    const result = licenseCertificateQ.data;
+    const organizationId = active?.id;
+    if (!organizationId || !result) return;
+    if (result.certificate) {
+      void cacheLicenseCertificate(result.certificate).then(async saved => {
+        if (!saved) { clearCachedLicenseCertificate(organizationId); setLicenseCacheState("missing"); return; }
+        setLicenseCacheState(await readCachedLicenseState(organizationId));
+      });
+    } else {
+      clearCachedLicenseCertificate(organizationId);
+      setLicenseCacheState("missing");
+    }
+  }, [licenseCertificateQ.data, active?.id]);
   const invoiceItemsQ = trpc.sales.items.useQuery({ ...orgInput, saleId: invoiceId ?? 0 }, { enabled: enabled && businessProfile.commerce && allowed("sales:read") && !!invoiceId });
   const selectedInvoice = [...(salesQ.data ?? []), ...(dashboard.data?.recentSales ?? [])].find(row => row.sale.id === invoiceId);
   const visibleProducts = (productsQ.data ?? []).filter(product => {
@@ -120,7 +149,7 @@ export default function Home() {
   if (!workspaces.length && auth.user.role === "admin") return <PlatformAdminPage standalone userLabel={auth.user.name || auth.user.email || "Administrateur"} onLogout={() => auth.logout()} />;
   if (!workspaces.length) return <main className="nx-onboarding" dir={isRtl?"rtl":"ltr"}><div className="nx-onboard-brand"><div className="nx-mark">N</div><span>NEXORA</span></div><div className="nx-onboard-card"><span className="nx-eyebrow">NEXORA · BUSINESS MANAGEMENT</span><h1>{t("createOrg")}</h1><p>{t("orgHint")}</p><form onSubmit={e=>{e.preventDefault(); createOrg.mutate({name:createOrgName,activity:createActivity});}}><Field label={t("orgName")} required><input autoFocus required minLength={2} maxLength={160} value={createOrgName} onChange={e=>setCreateOrgName(e.target.value)} placeholder="Ex. Maison Benali"/></Field><Field label={t("activity")}><select value={createActivity} onChange={e=>setCreateActivity(e.target.value)}>{businessProfiles.map(item=><option key={item.id} value={item.id}>{item.category} · {item.label}</option>)}</select></Field><button className="nx-primary" disabled={createOrg.isPending}>{createOrg.isPending?t("loading"):t("start")}<ChevronRight size={17}/></button></form></div><span className="nx-onboard-foot">Un espace privé, relié à votre compte authentifié.</span></main>;
 
-  const side = <><div className="nx-brand"><div className="nx-mark">N</div><div><strong>NEXORA</strong><small>BUSINESS MANAGEMENT</small></div><button className="nx-icon-button nx-mobile-close" onClick={()=>setMobileNav(false)}><X size={18}/></button></div><div className="nx-side-org"><div className="nx-org-icon"><Building2 size={17}/></div><div className="nx-org-label"><strong>{active?.name}</strong><span>{businessProfile.label}</span></div>{workspaces.length>1&&<select aria-label={t("workspace")} value={active?.id} onChange={e=>selectWorkspace(Number(e.target.value))}>{workspaces.map(w=><option key={w.organization.id} value={w.organization.id}>{w.organization.name}</option>)}</select>}</div><nav className="nx-nav"><p className="nx-nav-caption">{t("workspace").toUpperCase()}</p>{navItems.map(item=>{const Icon=item.icon; return <button key={item.id} className={`nx-nav-link ${page===item.id?"active":""}`} onClick={()=>handleNav(item.id)}><Icon size={18}/><span>{t(item.label)}</span>{item.id==="dashboard"&&dashboard.data?.lowStock.length? <i>{dashboard.data.lowStock.length}</i>:null}</button>;})}</nav><div className="nx-side-bottom"><div className="nx-state"><span className="nx-state-dot"/><div><strong>Service actif</strong><small>Connecté · données cloud</small></div></div><div className="nx-user"><div className="nx-avatar">{(auth.user.name||auth.user.email||"N").slice(0,1).toUpperCase()}</div><div className="nx-user-info"><strong>{auth.user.name||auth.user.email}</strong><span>{t("profile")}</span></div><button className="nx-icon-button" onClick={()=>auth.logout()} title={t("signOut")}><LogOut size={16}/></button></div></div></>;
+  const side = <><div className="nx-brand"><div className="nx-mark">N</div><div><strong>NEXORA</strong><small>BUSINESS MANAGEMENT</small></div><button className="nx-icon-button nx-mobile-close" onClick={()=>setMobileNav(false)}><X size={18}/></button></div><div className="nx-side-org"><div className="nx-org-icon"><Building2 size={17}/></div><div className="nx-org-label"><strong>{active?.name}</strong><span>{businessProfile.label}</span></div>{workspaces.length>1&&<select aria-label={t("workspace")} value={active?.id} onChange={e=>selectWorkspace(Number(e.target.value))}>{workspaces.map(w=><option key={w.organization.id} value={w.organization.id}>{w.organization.name}</option>)}</select>}</div><nav className="nx-nav"><p className="nx-nav-caption">{t("workspace").toUpperCase()}</p>{navItems.map(item=>{const Icon=item.icon; return <button key={item.id} className={`nx-nav-link ${page===item.id?"active":""}`} onClick={()=>handleNav(item.id)}><Icon size={18}/><span>{t(item.label)}</span>{item.id==="dashboard"&&dashboard.data?.lowStock.length? <i>{dashboard.data.lowStock.length}</i>:null}</button>;})}</nav><div className="nx-side-bottom"><div className="nx-state"><span className="nx-state-dot"/><div><strong>{!networkOnline ? licenseCacheState === "valid" ? "Justificatif local valide" : "Hors connexion" : licenseCertificateQ.isSuccess ? "Serveur joignable" : licenseCertificateQ.isError ? "API indisponible" : "Vérification du serveur…"}</strong><small>{!networkOnline ? licenseCacheState === "valid" ? "Reconnexion requise après 30 jours" : "Les opérations nécessitent le réseau" : licenseCertificateQ.isSuccess ? "État licence synchronisé par l’API" : licenseCertificateQ.isError ? "Vérifiez le serveur et la migration" : "Validation en cours"}</small></div></div><div className="nx-user"><div className="nx-avatar">{(auth.user.name||auth.user.email||"N").slice(0,1).toUpperCase()}</div><div className="nx-user-info"><strong>{auth.user.name||auth.user.email}</strong><span>{t("profile")}</span></div><button className="nx-icon-button" onClick={()=>auth.logout()} title={t("signOut")}><LogOut size={16}/></button></div></div></>;
   const activeSearch = ["customers","products"].includes(page);
 
   return <div className="nx-app" dir={isRtl?"rtl":"ltr"} style={{"--nx-brand":active?.accentColor ?? "#087E78"} as React.CSSProperties}>

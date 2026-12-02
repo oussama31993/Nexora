@@ -43,10 +43,18 @@ const clinicMocks = vi.hoisted(() => ({
   updateClinicAppointment: vi.fn(), createClinicConsultation: vi.fn(), createClinicPrescription: vi.fn(),
   updateClinicPrescription: vi.fn(), createClinicLabRequests: vi.fn(), listClinicClinicalRecords: vi.fn(),
 }));
+const licenseMocks = vi.hoisted(() => ({
+  assertOrganizationLicense: vi.fn(), grantOrRenewOrganizationLicense: vi.fn(), issueOfflineCertificate: vi.fn(),
+  listPlatformLicenses: vi.fn(), setLicenseEnforcementEnabled: vi.fn(), suspendOrganizationLicense: vi.fn(),
+}));
 
 vi.mock("./db", () => dbMocks);
 vi.mock("./lab-db", () => labMocks);
 vi.mock("./clinic-db", () => clinicMocks);
+vi.mock("./license-service", async importOriginal => ({
+  ...await importOriginal<typeof import("./license-service")>(),
+  ...licenseMocks,
+}));
 vi.mock("./_core/passwords", () => ({
   burnPasswordCheck: vi.fn(),
   hashPassword: vi.fn().mockResolvedValue("scrypt$test-hash"),
@@ -54,6 +62,7 @@ vi.mock("./_core/passwords", () => ({
 }));
 
 import { appRouter } from "./routers";
+import { LicenseAccessDeniedError } from "./license-service";
 
 const org = { id: 7, lowStockThreshold: 5, activity: "medical-lab" };
 function caller(role: string, accessible = true, organization = org, permissions?: string[], userRole = "user") {
@@ -68,7 +77,7 @@ const input = { organizationId: 7 };
 const customer = { ...input, name: "Client" };
 const product = { ...input, name: "Article", unit: "unité", price: "10", cost: "4", quantity: "2", lowStockAt: "1" };
 
-beforeEach(() => { vi.clearAllMocks(); dbMocks.isLocalAuthAvailable.mockResolvedValue(true); });
+beforeEach(() => { vi.clearAllMocks(); dbMocks.isLocalAuthAvailable.mockResolvedValue(true); licenseMocks.assertOrganizationLicense.mockResolvedValue(undefined); });
 
 describe("NEXORA RBAC server enforcement", () => {
   it("allows a cashier to create a customer but rejects customer edits", async () => {
@@ -117,6 +126,20 @@ describe("NEXORA RBAC server enforcement", () => {
     await expect(api.expenses.list(input)).resolves.toEqual([]);
     await expect(api.workspace.members(input)).resolves.toEqual([]);
     await expect(api.workspace.update({ ...input, name: "Updated" })).resolves.toMatchObject({ name: "Updated" });
+  });
+
+  it("blocks licensed business routes server-side when a tenant license is suspended", async () => {
+    licenseMocks.assertOrganizationLicense.mockRejectedValueOnce(new LicenseAccessDeniedError("La licence NEXORA de cet établissement est suspendue."));
+    await expect(caller("owner").customers.list(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(dbMocks.listCustomers).not.toHaveBeenCalled();
+  });
+
+  it("reserves license administration for the global admin and checks certificate membership", async () => {
+    await expect(caller("owner").platform.licenses.grantOrRenew(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    licenseMocks.grantOrRenewOrganizationLicense.mockResolvedValue({ organizationId: 7 });
+    await expect(caller("viewer", true, org, undefined, "admin").platform.licenses.grantOrRenew(input)).resolves.toEqual({ organizationId: 7 });
+    await expect(caller("owner", false).licenses.certificate(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(licenseMocks.issueOfflineCertificate).not.toHaveBeenCalled();
   });
 
   it("denies viewer access to sales and all writes, while allowing owner sales access", async () => {

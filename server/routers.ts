@@ -20,6 +20,7 @@ import { isDuplicateEntryError, publicErrorMessage } from "./_core/userError";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { createLabPatient, createLabTest, createLabRequest, createLabPayment, listLabWorkspace, saveLabResult, updateLabSample, validateLabResult } from "./lab-db";
 import { createClinicAppointment, createClinicConsultation, createClinicLabRequests, createClinicPatient, createClinicPrescription, listClinicClinicalRecords, listClinicWorkspace, updateClinicAppointment, updateClinicPrescription } from "./clinic-db";
+import { assertOrganizationLicense, grantOrRenewOrganizationLicense, issueOfflineCertificate, LicenseAccessDeniedError, listPlatformLicenses, setLicenseEnforcementEnabled, suspendOrganizationLicense } from "./license-service";
 
 async function assertPermission(userOpenId: string, organizationId: number, permission: Permission) {
   const access = await getOrganizationAccess(userOpenId, organizationId);
@@ -27,7 +28,18 @@ async function assertPermission(userOpenId: string, organizationId: number, perm
   if (!hasPermission(access.role, permission, access.permissions)) {
     throw new TRPCError({ code: "FORBIDDEN", message: "Votre rôle ne permet pas cette opération." });
   }
+  await assertLicenseActive(organizationId);
   return access;
+}
+
+async function assertLicenseActive(organizationId: number) {
+  try {
+    await assertOrganizationLicense(organizationId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "La licence de cet établissement ne peut pas être validée.";
+    const code = error instanceof LicenseAccessDeniedError ? "FORBIDDEN" : "SERVICE_UNAVAILABLE";
+    throw new TRPCError({ code, message });
+  }
 }
 
 async function assertStoreOwner(userOpenId: string, organizationId: number) {
@@ -35,6 +47,7 @@ async function assertStoreOwner(userOpenId: string, organizationId: number) {
   if (!access || access.role !== "owner") {
     throw new TRPCError({ code: "FORBIDDEN", message: "Seul l’owner de ce magasin peut gérer les attributions de rôle." });
   }
+  await assertLicenseActive(organizationId);
   return access;
 }
 
@@ -217,7 +230,28 @@ export const appRouter = router({
       return { success: true } as const;
     }),
   }),
+  licenses: router({
+    certificate: protectedProcedure.input(orgInput).query(async ({ ctx, input }) => {
+      const access = await getOrganizationAccess(ctx.user.openId, input.organizationId);
+      if (!access) throw new TRPCError({ code: "FORBIDDEN", message: "Vous n’avez pas accès à cet établissement." });
+      return issueOfflineCertificate(input.organizationId);
+    }),
+  }),
   platform: router({
+    licenses: router({
+      list: platformAdminProcedure.query(() => listPlatformLicenses()),
+      setEnforcement: platformAdminProcedure.input(z.object({ enabled: z.boolean() })).mutation(({ input }) => setLicenseEnforcementEnabled(input.enabled)),
+      grantOrRenew: platformAdminProcedure.input(orgInput).mutation(async ({ ctx, input }) => {
+        const result = await grantOrRenewOrganizationLicense(input.organizationId, ctx.user.openId);
+        if (!result) throw new TRPCError({ code: "NOT_FOUND", message: "Établissement introuvable." });
+        return result;
+      }),
+      suspend: platformAdminProcedure.input(orgInput).mutation(async ({ input }) => {
+        const suspended = await suspendOrganizationLicense(input.organizationId);
+        if (!suspended) throw new TRPCError({ code: "NOT_FOUND", message: "Aucune licence n’est enregistrée pour cet établissement." });
+        return { success: true } as const;
+      }),
+    }),
     organizations: platformAdminProcedure.query(() => listPlatformOrganizations()),
     roles: router({
       list: platformAdminProcedure.input(orgInput).query(({ input }) => listOrganizationRoles(input.organizationId)),
@@ -313,6 +347,7 @@ export const appRouter = router({
       const canUseProductCategories = access && (["products:read", "products:create", "products:update"] as Permission[])
         .some(permission => hasPermission(access.role, permission, access.permissions));
       if (!canUseProductCategories) throw new TRPCError({ code: "FORBIDDEN", message: "Votre rôle ne permet pas d’utiliser les catégories de produits." });
+      await assertLicenseActive(input.organizationId);
       return listOrganizationCategories(input.organizationId);
     }),
     save: protectedProcedure.input(orgInput.extend({

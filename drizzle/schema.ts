@@ -23,6 +23,21 @@ export const localCredentials = mysqlTable("local_credentials", {
   sessionVersion: int("sessionVersion").default(0).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
+export const platformSettings = mysqlTable("platform_settings", {
+  key: varchar("key", { length: 64 }).primaryKey(),
+  value: varchar("value", { length: 255 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+export const organizationLicenses = mysqlTable("organization_licenses", {
+  organizationId: int("organizationId").primaryKey(),
+  status: mysqlEnum("status", ["active", "suspended"]).default("active").notNull(),
+  activatedAt: timestamp("activatedAt").defaultNow().notNull(),
+  expiresAt: timestamp("expiresAt").notNull(),
+  version: int("version").default(1).notNull(),
+  grantedBy: varchar("grantedBy", { length: 64 }).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
 
 export const revokedSessions = mysqlTable("revoked_sessions", {
   jti: varchar("jti", { length: 64 }).primaryKey(),

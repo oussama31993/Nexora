@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Building2, Check, LockKeyhole, Plus, Save, ShieldCheck, Trash2, X } from "lucide-react";
+import { Building2, Check, LockKeyhole, Plus, Save, ShieldCheck, Trash2, X, CalendarDays } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { permissionKeys, type Permission } from "@shared/rbac";
@@ -42,6 +42,11 @@ const permissionGroups: { title: string; permissions: Permission[] }[] = [
 export function PlatformAdminPage({ standalone = false, userLabel, onLogout }: { standalone?: boolean; userLabel?: string; onLogout?: () => void }) {
   const utils = trpc.useUtils();
   const organizationsQ = trpc.platform.organizations.useQuery();
+  const licensesQ = trpc.platform.licenses.list.useQuery();
+  const refreshLicenses = async () => { await licensesQ.refetch(); };
+  const enforcementMutation = trpc.platform.licenses.setEnforcement.useMutation({ onSuccess: async ({ enabled }) => { toast.success(enabled ? "Le contrôle annuel des licences est activé." : "Le contrôle annuel des licences est désactivé."); await refreshLicenses(); }, onError: error => toast.error(error.message) });
+  const grantLicense = trpc.platform.licenses.grantOrRenew.useMutation({ onSuccess: async () => { toast.success("Licence annuelle activée ou renouvelée pour un an."); await refreshLicenses(); }, onError: error => toast.error(error.message) });
+  const suspendLicense = trpc.platform.licenses.suspend.useMutation({ onSuccess: async () => { toast.success("Licence suspendue. Le serveur refusera immédiatement les opérations si l’application des licences est active."); await refreshLicenses(); }, onError: error => toast.error(error.message) });
   const organizations = organizationsQ.data ?? [];
   const [organizationId, setOrganizationId] = useState<number | undefined>();
   useEffect(() => {
@@ -49,6 +54,8 @@ export function PlatformAdminPage({ standalone = false, userLabel, onLogout }: {
     if (!organizations.length) setOrganizationId(undefined);
   }, [organizations, organizationId]);
   const org = organizations.find(item => item.id === organizationId);
+  const licenseSettings = licensesQ.data;
+  const selectedLicense = licenseSettings?.organizations.find(item => item.organizationId === organizationId);
   const rolesQ = trpc.platform.roles.list.useQuery({ organizationId: organizationId ?? 0 }, { enabled: !!organizationId });
   const categoriesQ = trpc.platform.categories.list.useQuery({ organizationId: organizationId ?? 0 }, { enabled: !!organizationId });
   const [selectedRoleKey, setSelectedRoleKey] = useState<string | null>(null);
@@ -96,6 +103,18 @@ export function PlatformAdminPage({ standalone = false, userLabel, onLogout }: {
   const content = <>
     <div className="nx-platform-heading"><div><span className="nx-eyebrow">NEXORA · CONTRÔLE GLOBAL</span><h1>Administration de la plateforme</h1><p>Définissez les rôles, leurs permissions et les catégories du magasin. Les owners locaux ne peuvent qu’attribuer les rôles existants.</p></div><ShieldCheck size={22}/></div>
     <div className="nx-context-filters nx-admin-store-picker"><label>Magasin à administrer<select value={organizationId ?? ""} onChange={event => setOrganizationId(Number(event.target.value) || undefined)} disabled={organizationsQ.isLoading || !organizations.length}><option value="">{organizationsQ.isLoading ? "Chargement…" : "Sélectionner un magasin"}</option>{organizations.map(item => <option key={item.id} value={item.id}>{item.name} · {item.activity}</option>)}</select></label>{org&&<span><Building2 size={14}/>{org.name}</span>}</div>
+    <section className="nx-panel nx-admin-license-panel">
+      <div className="nx-panel-title"><div><span className="nx-eyebrow">PARAMÈTRES GLOBAUX · ACTIVATION</span><h2>Abonnement annuel</h2></div><CalendarDays size={18}/></div>
+      <p className="nx-admin-intro">Une licence par établissement. L’activation et le renouvellement sont manuels; aucune facturation automatique n’est lancée.</p>
+      <label className="nx-license-enforcement"><input type="checkbox" checked={licenseSettings?.enforcementEnabled ?? false} disabled={!licenseSettings || enforcementMutation.isPending} onChange={event => { const enabled = event.target.checked; if (enabled && !window.confirm("Activer l’application des licences bloquera côté serveur chaque établissement sans licence active ou expiré. Confirmez-vous?")) return; enforcementMutation.mutate({ enabled }); }}/><span><strong>Appliquer les licences aux opérations métier</strong><small>Désactivé par défaut. Le serveur revalide chaque accès métier lorsque cette option est activée.</small></span></label>
+      {!licenseSettings?.signingKeyConfigured && <div className="nx-callout nx-admin-boundary"><LockKeyhole size={17}/><p>La clé serveur Ed25519 n’est pas configurée. Les justificatifs hors ligne ne peuvent pas encore être émis; l’enforcement ne pourra pas être activé tant que la clé n’est pas fournie via les secrets du projet.</p></div>}
+      {licensesQ.error && <p role="alert" className="nx-admin-loading">La migration additive 0011 doit être appliquée avant de gérer les licences. Aucune modification de base n’a été lancée ici.</p>}
+      {organizationId && <div className="nx-license-selected">
+        <div><strong>{org?.name ?? "Établissement sélectionné"}</strong><span>{selectedLicense?.licenseStatus === "active" ? "Active" : selectedLicense?.licenseStatus === "suspended" ? "Suspendue" : "Aucune licence"}{selectedLicense?.expiresAt ? ` · échéance ${new Date(selectedLicense.expiresAt).toLocaleDateString("fr-DZ")}` : ""}</span></div>
+        <div className="nx-form-actions"><button type="button" className="nx-primary" disabled={!licenseSettings || grantLicense.isPending} onClick={() => grantLicense.mutate({ organizationId })}>{selectedLicense?.expiresAt ? "Renouveler / réactiver pour un an" : "Activer pour un an"}</button>{selectedLicense?.licenseStatus === "active" && <button type="button" className="nx-danger-button" disabled={suspendLicense.isPending} onClick={() => { if (window.confirm(`Suspendre la licence de « ${org?.name ?? "cet établissement"} » ?`)) suspendLicense.mutate({ organizationId }); }}>Suspendre</button>}</div>
+      </div>}
+      <div className="nx-callout nx-admin-boundary"><LockKeyhole size={17}/><p>Le cache signé peut valider la licence sans réseau pendant 30 jours au maximum, puis une reconnexion est requise. Cette preuve ne met ni l’application ni les données en cache : les opérations NEXORA dépendantes du serveur restent indisponibles hors connexion. Une suspension est effective au prochain accès réseau; un appareil déconnecté peut conserver son justificatif jusqu’à son échéance.</p></div>
+    </section>
     {!organizationsQ.isLoading && !organizations.length && <div className="nx-panel nx-admin-empty"><Building2 size={22}/><strong>Aucun magasin n’est encore créé.</strong><p>La console est prête; les rôles et catégories apparaîtront après la création d’un magasin.</p></div>}
     {organizationId && <div className="nx-admin-grid">
       <section className="nx-panel nx-admin-role-panel">
