@@ -83,6 +83,10 @@ async function assertClinicPermission(userOpenId: string, organizationId: number
 
 const orgInput = z.object({ organizationId: z.number().int().positive() });
 const paymentMethod = z.enum(["cash", "card", "transfer"]);
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}, "Date invalide.").optional();
 const localEmail = z.string().trim().email().max(320);
 const roleKeyInput = z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/).refine(value => value !== "owner");
 const rolePermissionsInput = z.array(z.enum(permissionKeys)).max(permissionKeys.length)
@@ -408,7 +412,7 @@ export const appRouter = router({
     }),
     createPatient: protectedProcedure.input(orgInput.extend({
       fullName: z.string().trim().min(1).max(160), phone: z.string().trim().max(40).optional(),
-      birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      birthDate: dateOnly,
     })).mutation(async ({ ctx, input }) => {
       await assertLabPermission(ctx.user.openId, input.organizationId, "lab:access");
       const { organizationId, ...values } = input;
@@ -473,7 +477,7 @@ export const appRouter = router({
     }),
     createPatient: protectedProcedure.input(orgInput.extend({
       fullName: z.string().trim().min(1).max(160), phone: z.string().trim().max(40).optional(),
-      birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      birthDate: dateOnly,
     })).mutation(async ({ ctx, input }) => {
       await assertClinicPermission(ctx.user.openId, input.organizationId, "clinic:access");
       const { organizationId, ...values } = input;

@@ -54,10 +54,12 @@ describe("offline license certificate cache", () => {
     const certificate = await createCertificate(7);
     vi.stubEnv("VITE_NEXORA_LICENSE_PUBLIC_KEY_PEM", certificate.publicKey);
     expect(await cacheLicenseCertificate(certificate)).toBe(true);
+    const [header, payload, signature] = certificate.token.split(".");
+    const alteredSignature = `${signature[0] === "a" ? "b" : "a"}${signature.slice(1)}`;
     data.set("nexora-license-certificate-v1:7", JSON.stringify({
       ...certificate,
       cachedAt: Date.now(),
-      token: `${certificate.token.slice(0, -1)}${certificate.token.endsWith("a") ? "b" : "a"}`,
+      token: `${header}.${payload}.${alteredSignature}`,
     }));
     expect(await readCachedLicenseState(7)).toBe("expired");
   });

@@ -38,7 +38,7 @@ export function ClinicWorkspace({ organization, page, lang, canManageConsultatio
   const [analysisPractitioner, setAnalysisPractitioner] = useState("");
   const [analysisInstructions, setAnalysisInstructions] = useState("");
   const refresh = () => utils.clinic.workspace.invalidate({ organizationId: organization.id });
-  const patientSave = trpc.clinic.createPatient.useMutation({ onSuccess: async () => { await refresh(); toast.success(t("patientSaved")); }, onError: error => toast.error(error.message) });
+  const patientSave = trpc.clinic.createPatient.useMutation({ onSuccess: async () => { (document.getElementById("clinic-patient-form") as HTMLFormElement | null)?.reset(); await refresh(); toast.success(t("patientSaved")); }, onError: error => toast.error(error.message) });
   const appointmentSave = trpc.clinic.createAppointment.useMutation({ onSuccess: async () => { await refresh(); toast.success(t("appointmentSaved")); }, onError: error => toast.error(error.message) });
   const appointmentUpdate = trpc.clinic.updateAppointment.useMutation({ onSuccess: async () => { await refresh(); toast.success(t("saveOk")); }, onError: error => toast.error(error.message) });
   const consultationSave = trpc.clinic.createConsultation.useMutation({ onSuccess: async () => { await refresh(); toast.success(t("consultationSaved")); }, onError: error => toast.error(error.message) });
@@ -89,7 +89,7 @@ export function ClinicWorkspace({ organization, page, lang, canManageConsultatio
     <header className="nx-lab-toolbar"><div><span className="nx-eyebrow">CABINET MÉDICAL · FLUX OPÉRATIONNEL</span><h2>{organization.name}</h2><p>{t("privacy")}</p></div><div className="nx-lab-tabs">{tabs.map(tab => { const Icon = tab.icon; return <button key={tab.id} className={current === tab.key ? "active" : ""} onClick={() => onNavigate(tab.id)}><Icon size={16}/>{t(tab.key)}</button>; })}</div></header>
     {current === "patients" && <div className="nx-lab-columns">
       <section className="nx-panel"><div className="nx-panel-title"><div><span className="nx-eyebrow">01 · ACCUEIL</span><h3>{t("addPatient")}</h3></div><HeartPulse size={19}/></div>
-        <form className="nx-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); patientSave.mutate({ organizationId: organization.id, fullName: String(form.get("fullName")), phone: String(form.get("phone") || "") || undefined, birthDate: String(form.get("birthDate") || "") || undefined }); event.currentTarget.reset(); }}>
+        <form id="clinic-patient-form" className="nx-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); patientSave.mutate({ organizationId: organization.id, fullName: String(form.get("fullName")), phone: String(form.get("phone") || "") || undefined, birthDate: String(form.get("birthDate") || "") || undefined }); }}>
           <label><span>{t("fullName")} *</span><input name="fullName" required maxLength={160}/></label><label><span>{t("phone")}</span><input name="phone" maxLength={40}/></label><label><span>{t("birthDate")}</span><input name="birthDate" type="date"/></label><button className="nx-primary" disabled={patientSave.isPending}><Plus size={16}/>{t("addPatient")}</button>
         </form>
       </section>

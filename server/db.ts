@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, like, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, like, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { randomBytes } from "node:crypto";
 import { permissionKeys, roleLabels, rolePermissions, type Permission } from "@shared/rbac";
@@ -265,9 +265,12 @@ export async function saveProduct(organizationId: number, userOpenId: string, in
     });
     return (await db.select().from(products).where(eq(products.id, input.id)).limit(1))[0];
   }
-  const inserted = await db.insert(products).values({ ...values, organizationId, quantity: input.quantity });
-  const id = Number(inserted[0].insertId);
-  if (Number(input.quantity) !== 0) await db.insert(stockMovements).values({ organizationId, productId: id, quantityDelta: input.quantity, reason: "Stock initial", createdBy: userOpenId });
+  const id = await db.transaction(async tx => {
+    const inserted = await tx.insert(products).values({ ...values, organizationId, quantity: input.quantity });
+    const productId = Number(inserted[0].insertId);
+    if (Number(input.quantity) !== 0) await tx.insert(stockMovements).values({ organizationId, productId, quantityDelta: input.quantity, reason: "Stock initial", createdBy: userOpenId });
+    return productId;
+  });
   return (await db.select().from(products).where(eq(products.id, id)).limit(1))[0];
 }
 
@@ -331,7 +334,7 @@ export async function createSale(organizationId: number, userOpenId: string, inp
 const formatScaledNegative = (milli: bigint) => formatMilli(-milli);
 export async function listSales(organizationId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
-  return db.select({ sale: sales, customerName: customers.name }).from(sales).leftJoin(customers, eq(sales.customerId, customers.id)).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.createdAt)).limit(200);
+  return db.select({ sale: sales, customerName: customers.name }).from(sales).leftJoin(customers, eq(sales.customerId, customers.id)).where(eq(sales.organizationId, organizationId)).orderBy(desc(sales.createdAt), desc(sales.id)).limit(200);
 }
 export async function getSaleItems(organizationId: number, saleId: number) {
   const db = await getDb(); if (!db) throw new Error("Database is not available");
@@ -346,7 +349,7 @@ export async function getDashboard(organizationId: number, threshold: number) {
     db.select({ total: sql<string>`coalesce(sum(${sales.total}), 0)`, count: sql<number>`count(*)` }).from(sales).where(and(eq(sales.organizationId, organizationId), gte(sales.createdAt, start), eq(sales.status, "paid"))),
     db.select({ total: sql<string>`coalesce(sum(${expenses.amount}), 0)` }).from(expenses).where(and(eq(expenses.organizationId, organizationId), gte(expenses.createdAt, start))),
     db.select({ count: sql<number>`count(*)` }).from(customers).where(eq(customers.organizationId, organizationId)),
-    db.select().from(products).where(and(eq(products.organizationId, organizationId), eq(products.active, true), lt(products.quantity, sql`${products.lowStockAt}`))).orderBy(products.quantity).limit(8),
+    db.select().from(products).where(and(eq(products.organizationId, organizationId), eq(products.active, true), lte(products.quantity, sql`${products.lowStockAt}`))).orderBy(products.quantity).limit(8),
     listSales(organizationId),
   ]);
   return { sales: salesMonth[0], expenses: expensesMonth[0], customers: customerCount[0]?.count ?? 0, lowStock, recentSales: recentSales.slice(0, 6) };

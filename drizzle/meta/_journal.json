@@ -85,6 +85,13 @@
       "when": 1796193259485,
       "tag": "0011_annual_organization_licenses",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "5",
+      "when": 1796194376758,
+      "tag": "0012_tenant_indexes_foreign_keys",
+      "breakpoints": true
     }
   ]
 }

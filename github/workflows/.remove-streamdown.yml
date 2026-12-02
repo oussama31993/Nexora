@@ -1,0 +1,35 @@
+name: Remove unused streamdown dependency
+on:
+  push:
+    branches: [fix/audit-points-1-8]
+    paths: [".github/workflows/remove-streamdown.yml"]
+permissions:
+  contents: write
+jobs:
+  remove-streamdown:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Remove streamdown
+        run: |
+          set -euo pipefail
+          if ! grep -q '"streamdown"' package.json; then echo "already removed"; exit 0; fi
+          pnpm install --frozen-lockfile
+          git rm -q --ignore-unmatch client/src/components/AIChatBox.tsx client/src/pages/ComponentShowcase.tsx
+          pnpm remove streamdown
+          pnpm install --frozen-lockfile
+          pnpm check
+          pnpm audit --prod
+      - name: Commit
+        run: |
+          git diff --quiet HEAD -- package.json pnpm-lock.yaml && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Remove unused streamdown dependency (audit point 8)"
+          git push
