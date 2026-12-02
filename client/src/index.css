@@ -166,4 +166,4 @@ td strong { color:#344244; font-weight:650; }.num { text-align:right; }
 
 .nx-template-live-preview{display:grid;gap:8px;margin-top:8px;padding-top:18px;border-top:1px solid #e5ece7}.nx-template-live-preview>.nx-panel-title{margin:0}.nx-template-live-preview>.nx-empty-note{margin:0}.nx-template-settings-preview{width:100%;max-width:820px;margin:0 auto}.nx-template-settings-preview .nx-prescription-paper{width:100%}
 
-.nx-lab-analysis-workbench{grid-column:1/-1}
+.nx-lab-analysis-workbench{grid-column:1;min-width:0}
